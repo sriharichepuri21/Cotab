@@ -280,3 +280,52 @@ test("a budget the scan pushed past a line is shown as the server reported it", 
   await expect(sheet.getByText("$10.50 over")).toBeVisible();
   await expect(sheet.getByText("Matched your Apple Pay tap")).toBeVisible();
 });
+
+test("a likely copy of one already on the tab is called out and can be removed", async ({
+  page,
+}) => {
+  await signedIn(page, [
+    {
+      status: 201,
+      json: { ...added("Chevron").json, total: 52.85, possible_duplicate_of: "r0" },
+    },
+  ]);
+  await page.getByTestId("scan-photos").setInputFiles(fixture("receipt-sharp.jpg"));
+  const sheet = scanner(page);
+  const warning = sheet.getByRole("group", { name: "Possible duplicates" });
+  await expect(warning.getByText("Chevron might be a duplicate")).toBeVisible();
+  await expect(warning.getByRole("button", { name: "Compare" })).toBeVisible();
+  if (process.env.SHOTS_DIR)
+    await page.screenshot({ path: `${process.env.SHOTS_DIR}/dupe-warning.png` });
+
+  const removed = page.waitForRequest(
+    (r) => r.method() === "DELETE" && r.url().endsWith("/api/v1/receipts/r1")
+  );
+  await warning.getByRole("button", { name: "Remove this one" }).click();
+  await removed;
+  await expect(warning).toHaveCount(0);
+});
+
+test("Tabby turns away a purchase already on the tab, unless it's a real second one", async ({
+  page,
+}) => {
+  const message = "Tabby already has this one: Chevron for $52.85 on Nov 15.";
+  await signedIn(page, [
+    {
+      status: 409,
+      json: { detail: { code: "same_purchase", message, receipt_id: "r0" } },
+    },
+    { status: 201, json: { ...added("Chevron").json, total: 52.85 } },
+  ]);
+  await page.getByTestId("scan-photos").setInputFiles(fixture("receipt-sharp.jpg"));
+  const sheet = scanner(page);
+  await expect(sheet.getByText(message)).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Open it" })).toBeVisible();
+  if (process.env.SHOTS_DIR)
+    await page.screenshot({ path: `${process.env.SHOTS_DIR}/same-purchase.png` });
+
+  const resent = page.waitForRequest((r) => r.url().includes("allow_duplicate=true"));
+  await sheet.getByRole("button", { name: "Add anyway" }).click();
+  await resent;
+  await expect(sheet.getByRole("heading", { name: "1 added to your tab" })).toBeVisible();
+});

@@ -7,7 +7,7 @@ from statistics import mean, pstdev
 from sqlalchemy import case
 from sqlalchemy.orm import Session
 
-from app.models import Insight, User
+from app.models import Insight, Receipt, User
 from app.services import budget_service, my_share, price_memory, tabby_nudges
 
 
@@ -178,6 +178,18 @@ def run_daily_insights(db: Session) -> dict:
     }
 
 
+def _both_live(db: Session, row: Insight) -> bool:
+    """A duplicate warning only matters while both copies are still there."""
+    data = json.loads(row.data)
+    ids = [data.get("receipt_id"), data.get("other_id")]
+    live = (
+        db.query(Receipt.id)
+        .filter(Receipt.id.in_(ids), Receipt.deleted_at.is_(None))
+        .count()
+    )
+    return live == 2
+
+
 def active_insights(db: Session, user_id: str, limit: int = 5) -> list[dict]:
     now = datetime.now(timezone.utc)
     rows = (
@@ -196,9 +208,9 @@ def active_insights(db: Session, user_id: str, limit: int = 5) -> list[dict]:
             ).desc(),
             Insight.observed_at.desc(),
         )
-        .limit(limit)
         .all()
     )
+    rows = [r for r in rows if r.kind != "possible_duplicate" or _both_live(db, r)]
     return [
         {
             "id": r.id,
@@ -209,5 +221,5 @@ def active_insights(db: Session, user_id: str, limit: int = 5) -> list[dict]:
             "severity": r.severity,
             "observed_at": r.observed_at.isoformat(),
         }
-        for r in rows
+        for r in rows[:limit]
     ]

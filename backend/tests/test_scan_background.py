@@ -330,3 +330,22 @@ def test_the_real_worker_pool_reads_it(client, monkeypatch):
             break
         time.sleep(0.1)
     assert state == "added"
+
+
+def test_a_batch_with_the_same_purchase_twice_keeps_one(
+    client, jobs, monkeypatch, db_session
+):
+    """Five screenshots at once, two of them the same card charge."""
+    _ai(monkeypatch, GOOD)
+    h = _headers(client)
+    first, second = (_upload(client, h).json()["id"] for _ in range(2))
+    jobs.run_all()
+
+    assert _scan(client, h, first)["state"] == "added"
+    refused = _scan(client, h, second)
+    assert refused["state"] == "refused"
+    assert refused["code"] == "same_purchase"
+    assert refused["possible_duplicate_of"] == first
+    assert "already has this one" in refused["message"]
+    listed = client.get("/api/v1/receipts/", headers=h).json()
+    assert [x["id"] for x in listed] == [first]

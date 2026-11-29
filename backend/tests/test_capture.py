@@ -342,8 +342,10 @@ def test_a_tap_already_matched_is_not_matched_again(client, db_session, monkeypa
     first = _scan(client, h, monkeypatch, merchant="Safeway", total=41.20, date=today)
     second = _scan(client, h, monkeypatch, merchant="Safeway", total=41.20, date=today)
     assert first.json()["matched_tap"] is True
-    assert second.json()["matched_tap"] is False
-    assert second.json()["possible_duplicate_of"] == first.json()["id"]
+    # The tap is used up, and the second scan is the same purchase again.
+    assert second.status_code == 409
+    assert second.json()["detail"]["code"] == "same_purchase"
+    assert second.json()["detail"]["receipt_id"] == first.json()["id"]
 
 
 def test_someone_elses_tap_is_never_matched(client, db_session, monkeypatch):

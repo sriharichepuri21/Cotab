@@ -61,6 +61,9 @@ def _headers(client):
     return {"Authorization": f"Bearer {r.json()['access_token']}"}
 
 
+REAL_EXTRACT = extraction_service.extract_receipt
+
+
 def _model_says(monkeypatch, **fields):
     """Run the real checks on whatever the (faked) AI returns."""
     seen = {}
@@ -69,7 +72,7 @@ def _model_says(monkeypatch, **fields):
         seen["mime"] = mime
         return ReceiptExtraction(**fields)
 
-    real = extraction_service.extract_receipt
+    real = REAL_EXTRACT  # not a stub from an earlier call in the same test
     monkeypatch.setattr(
         extraction_service,
         "extract_receipt",
@@ -163,13 +166,94 @@ def test_a_deleted_receipt_can_be_scanned_again(client, monkeypatch):
     assert _upload(client, h, data=b"again").status_code == 201
 
 
-def test_same_store_total_and_day_is_flagged_not_refused(client, monkeypatch):
+def _refused_as_copy_of(response, receipt_id):
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "same_purchase"
+    assert detail["receipt_id"] == receipt_id
+    assert "already has this one" in detail["message"]
+
+
+def test_same_store_total_and_day_is_refused_unless_added_anyway(
+    client, db_session, monkeypatch
+):
     _model_says(monkeypatch, **GOOD)
     h = _headers(client)
     first = _upload(client, h).json()
-    second = _upload(client, h)
-    assert second.status_code == 201
-    assert second.json()["possible_duplicate_of"] == first["id"]
+    _refused_as_copy_of(_upload(client, h), first["id"])
+    live = db_session.query(Receipt).filter(Receipt.deleted_at.is_(None))
+    assert live.count() == 1
+
+    # Two of the same coffee on one day happens: they can say so.
+    again = client.post(
+        "/api/v1/receipts/upload?allow_duplicate=true",
+        headers=h,
+        files={"file": ("r.jpg", uuid.uuid4().bytes, "image/jpeg")},
+    )
+    assert again.status_code == 201
+    assert again.json()["possible_duplicate_of"] is None
+    assert live.count() == 2
+
+
+def test_a_card_screenshot_of_the_same_buy_is_refused(client, monkeypatch):
+    _model_says(monkeypatch, **GOOD)
+    h = _headers(client)
+    first = _upload(client, h).json()
+    _model_says(monkeypatch, **{**GOOD, "merchant": "CORNER MARKET #0091"})
+    _refused_as_copy_of(_upload(client, h), first["id"])
+
+
+def test_tabby_flags_copies_that_landed_together_until_one_is_deleted(
+    client, db_session, monkeypatch
+):
+    """Two copies read at the same moment can both get saved; Tabby says so."""
+    from app.services import scan_service
+
+    _model_says(monkeypatch, **GOOD)
+    h = _headers(client)
+    first = _upload(client, h).json()
+    second = client.post(
+        "/api/v1/receipts/upload?allow_duplicate=true",
+        headers=h,
+        files={"file": ("r.jpg", uuid.uuid4().bytes, "image/jpeg")},
+    ).json()
+    scan_service._tell_about_duplicate(
+        db_session, db_session.get(Receipt, second["id"]), first["id"]
+    )
+    db_session.commit()
+
+    alerts = client.get("/api/v1/insights", headers=h).json()
+    assert alerts[0]["kind"] == "possible_duplicate"
+    assert alerts[0]["data"] == {"receipt_id": second["id"], "other_id": first["id"]}
+    assert "twice" in alerts[0]["title"]
+    client.delete(f"/api/v1/receipts/{second['id']}", headers=h)
+    kinds = [i["kind"] for i in client.get("/api/v1/insights", headers=h).json()]
+    assert "possible_duplicate" not in kinds
+
+
+def test_different_stores_with_the_same_total_are_not_flagged(client, monkeypatch):
+    _model_says(monkeypatch, **GOOD)
+    h = _headers(client)
+    _upload(client, h)
+    _model_says(monkeypatch, **{**GOOD, "merchant": "Blue Bottle"})
+    assert _upload(client, h).status_code == 201
+
+
+@pytest.mark.parametrize(
+    "a, b, same",
+    [
+        ("Chevron", "CHEVRON 0091234", True),
+        ("The Home Depot", "HOME DEPOT #4410", True),
+        ("Trader Joe's", "TRADER JOE S #552", True),
+        ("Safeway", "Starbucks", False),
+        ("Starbucks Coffee", "STARBUCKS STORE 1234", True),
+        ("", "Chevron", False),
+    ],
+)
+def test_store_names_match_across_spellings(a, b, same):
+    from app.services.scan_service import same_store
+
+    assert same_store(a, b) is same
 
 
 # --- sources and formats ----------------------------------------------------------
@@ -255,13 +339,13 @@ def test_individual_card_transaction_screens_are_included_in_the_reader_contract
     assert "empty line_items list" in prompt
 
 
-def test_two_screenshots_of_one_long_order_are_flagged_not_doubled(client, monkeypatch):
+def test_two_screenshots_of_one_long_order_are_not_doubled(client, monkeypatch):
     """A long Amazon order in two screenshots, both showing its total."""
     _model_says(monkeypatch, **{**GOOD, "merchant": "Amazon", "screenshot": True})
     h = _headers(client)
     first = _upload(client, h, name="top.png", mime="image/png").json()
     second = _upload(client, h, name="bottom.png", mime="image/png")
-    assert second.json()["possible_duplicate_of"] == first["id"]
+    _refused_as_copy_of(second, first["id"])
 
 
 @pytest.mark.parametrize("date", ["2001-10-22", "2099-01-01"])

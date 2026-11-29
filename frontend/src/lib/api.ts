@@ -727,11 +727,11 @@ export const getScan = (id: string) => apiFetch<ScanResult>(`/api/v1/receipts/${
 
 /** Upload one photo or PDF. `name` keeps the original extension (.pdf, .heic).
  *  Answers at once with the receipt "processing"; poll `getScan` for the result. */
-export const uploadReceipt = (blob: Blob, name = "receipt.webp") => {
+export const uploadReceipt = (blob: Blob, name = "receipt.webp", allowDuplicate = false) => {
   const fd = new FormData();
   fd.append("file", blob, name);
   return apiFetch<UploadResult>(
-    "/api/v1/receipts/upload",
+    `/api/v1/receipts/upload${allowDuplicate ? "?allow_duplicate=true" : ""}`,
     { method: "POST", body: fd },
     { expectSlow: true }
   );
