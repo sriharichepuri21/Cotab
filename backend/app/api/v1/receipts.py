@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 from collections import defaultdict, deque
 from datetime import date, datetime, time, timedelta, timezone
@@ -153,6 +154,7 @@ def _scan_result(db: Session, receipt: Receipt) -> ScanResult:
             state="refused",
             code=found.get("rejected") or "no_total",
             message=receipt.error_message or "",
+            possible_duplicate_of=found.get("duplicate_of"),
         )
     if receipt.status == "merged":
         tap = db.get(Receipt, found.get("merged_into"))
@@ -187,6 +189,9 @@ def upload_receipt(
     file: UploadFile = File(...),
     wait: bool = Query(
         False, description="Read it before answering (slower; for API clients)"
+    ),
+    allow_duplicate: bool = Query(
+        False, description="Keep it even if the same purchase is already on the tab"
     ),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
@@ -260,6 +265,7 @@ def upload_receipt(
         # Until the printed date is read, file it under when it was scanned,
         # so it shows at the top of the tab rather than under "No date".
         purchased_at=datetime.now(timezone.utc),
+        scan_info=json.dumps({"allow_duplicate": True}) if allow_duplicate else None,
     )
     db.add(receipt)
     db.commit()
@@ -276,6 +282,13 @@ def upload_receipt(
         # Nobody needs to poll for this one: leave no trace of it at all.
         db.delete(outcome.receipt)
         db.commit()
+        if outcome.duplicate_of:
+            raise _reject(
+                outcome.rejected_code,
+                outcome.rejected_message,
+                http_status=409,
+                receipt_id=outcome.duplicate_of,
+            )
         raise _reject(outcome.rejected_code, outcome.rejected_message)
     return UploadResult(
         **ReceiptOut.model_validate(outcome.receipt).model_dump(),

@@ -96,7 +96,22 @@ export function buildNotices(
       go: "budgets",
     });
   }
-  for (const i of insights.slice(0, 2))
+  // Tabby's duplicate warnings each get a row; other insights, the top two.
+  const dupes = insights.filter((i) => i.kind === "possible_duplicate");
+  const others = insights.filter((i) => i.kind !== "possible_duplicate").slice(0, 2);
+  for (const i of dupes)
+    notices.push({
+      id: `insight:${i.id}`,
+      icon: "content_copy",
+      tone: "coral",
+      title: i.title,
+      body: i.body,
+      at: i.observed_at,
+      action: "Compare them",
+      go: "receipt",
+      receiptId: String(i.data.receipt_id),
+    });
+  for (const i of others)
     notices.push({
       id: `insight:${i.id}`,
       icon: "insights",

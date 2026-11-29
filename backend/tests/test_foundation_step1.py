@@ -50,7 +50,8 @@ def _fake_extract(*_args, **_kwargs):
 
 def _upload(client, headers):
     r = client.post(
-        "/api/v1/receipts/upload",
+        # Every fake read is the same purchase; these tests want separate rows.
+        "/api/v1/receipts/upload?allow_duplicate=true",
         headers=headers,
         # A different file each time: the same bytes twice is refused as a duplicate.
         files={"file": ("r.webp", uuid.uuid4().bytes, "image/webp")},

@@ -58,6 +58,7 @@ import { Wrap } from "./Wrap";
 import { Today } from "./Today";
 import {
   addFiles,
+  addAnyway,
   clearFinished,
   isFinished,
   remove,
@@ -1036,6 +1037,22 @@ function Scanner({
   const needsDecision = scanItems.some((item) => item.status === "needs_ok");
   const completedScans = scanItems.filter((item) => item.status === "added");
   const duplicateScans = scanItems.filter((item) => item.status === "duplicate");
+  // Saved, but the server found one with the same store, total and day.
+  const [keptBoth, setKeptBoth] = useState<string[]>([]);
+  const [dupeProblem, setDupeProblem] = useState("");
+  const likelyDupes = completedScans.filter(
+    (item) => item.possibleDuplicateOf && item.receiptId && !keptBoth.includes(item.id)
+  );
+  const removeExtra = async (item: ScanItem) => {
+    setDupeProblem("");
+    try {
+      await deleteReceipt(item.receiptId as string);
+      remove(item.id);
+      invalidateSpending();
+    } catch (error) {
+      setDupeProblem(error instanceof Error ? error.message : "Couldn’t remove it.");
+    }
+  };
   // Real budget news from the upload: the first budget it pushed past a line.
   const budgetAlert = completedScans.flatMap((item) => item.result?.budget_alerts ?? [])[0];
   const matchedTap = completedScans.some((item) => item.result?.matched_tap);
@@ -1529,6 +1546,48 @@ function Scanner({
                 </span>
               </div>
             )}
+            {likelyDupes.length > 0 && (
+              <div className="mt-3 space-y-2" role="group" aria-label="Possible duplicates">
+                {likelyDupes.map((item) => (
+                  <div
+                    key={item.id}
+                    className="scan-duplicate-row rounded-[15px] glass-tint-warn p-3 text-left text-[11px] text-glass-warn"
+                  >
+                    <b className="block truncate text-[12px]">
+                      {shopName(item.result?.merchant) || item.name} might be a duplicate
+                    </b>
+                    <span className="block">
+                      One with the same store, total and day is already on your tab.
+                    </span>
+                    <span className="mt-2 flex flex-wrap gap-2">
+                      <button
+                        onClick={() => openReceipt(item.possibleDuplicateOf as string)}
+                        className="min-h-9 rounded-full bg-white/70 px-3 font-bold"
+                      >
+                        Compare
+                      </button>
+                      <button
+                        onClick={() => removeExtra(item)}
+                        className="min-h-9 rounded-full bg-white/70 px-3 font-bold"
+                      >
+                        Remove this one
+                      </button>
+                      <button
+                        onClick={() => setKeptBoth((ids) => [...ids, item.id])}
+                        className="min-h-9 px-2 font-bold underline"
+                      >
+                        Keep both
+                      </button>
+                    </span>
+                  </div>
+                ))}
+                {dupeProblem && (
+                  <p role="alert" className="text-[11px] font-semibold text-glass-neg">
+                    {dupeProblem}
+                  </p>
+                )}
+              </div>
+            )}
             {completedScans.length > 1 && (
               <div className="mt-3 space-y-2" role="group" aria-label="Scanned receipts">
                 {completedScans.map((item) => {
@@ -1573,7 +1632,7 @@ function Scanner({
                   >
                     <span className="min-w-0 flex-1">
                       <b className="block truncate">{item.name}</b>
-                      <span>Already on your tab</span>
+                      <span>{item.samePurchase ? item.message : "Already on your tab"}</span>
                     </span>
                     {item.receiptId && (
                       <button
@@ -1581,6 +1640,14 @@ function Scanner({
                         className="min-h-9 rounded-full bg-white/70 px-3 font-bold"
                       >
                         Open it
+                      </button>
+                    )}
+                    {item.samePurchase && (
+                      <button
+                        onClick={() => addAnyway(item.id)}
+                        className="min-h-9 shrink-0 px-1 font-bold underline"
+                      >
+                        Add anyway
                       </button>
                     )}
                   </div>
@@ -3304,6 +3371,7 @@ export default function NewApp() {
                   goSend={() => setPanel("send")}
                   goOwed={(person) => go({ tab: "circles", panel: "owed", person })}
                   openReceipt={setReceipt}
+                  openReceiptId={(id) => go({ tab, receipt: id })}
                 />
               )}{" "}
               {!panel && tab === "activity" && <Activity openReceipt={setReceipt} />}{" "}

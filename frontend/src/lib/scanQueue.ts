@@ -61,6 +61,10 @@ export type ScanItem = {
   possibleDuplicateOf?: string | null;
   /** Uploaded; the server is reading it. */
   uploaded?: boolean;
+  /** Tabby matched it to an expense already on the tab; they can add it anyway. */
+  samePurchase?: boolean;
+  /** They said it's a real second purchase: don't refuse it as a copy. */
+  allowDuplicate?: boolean;
   file: File;
 };
 
@@ -165,6 +169,18 @@ export function sendAnyway(id: string) {
   pump();
 }
 
+/** Tabby said it's already on the tab; they bought it twice, so keep it. */
+export function addAnyway(id: string) {
+  update(id, {
+    status: "waiting",
+    allowDuplicate: true,
+    samePurchase: false,
+    title: undefined,
+    message: undefined,
+  });
+  pump();
+}
+
 export function retry(id: string) {
   update(id, { status: "waiting", title: undefined, message: undefined });
   pump();
@@ -255,6 +271,18 @@ function refuse(item: ScanItem, code: string | null | undefined, message: string
   });
 }
 
+/** Tabby read it and it's an expense already on the tab: nothing was saved. */
+function alreadyThere(item: ScanItem, message: string, receiptId?: string) {
+  update(item.id, {
+    status: "duplicate",
+    uploaded: false,
+    samePurchase: true,
+    title: "Already on your tab",
+    message,
+    receiptId,
+  });
+}
+
 function requireSignIn(item: ScanItem) {
   update(item.id, {
     status: "error",
@@ -285,6 +313,11 @@ async function follow(item: ScanItem, receiptId: string) {
       continue; // a blip on the network: keep asking
     }
     if (scan.state === "reading") continue;
+    if (scan.state === "refused" && scan.code === "same_purchase") {
+      alreadyThere(item, scan.message, scan.possible_duplicate_of ?? undefined);
+      announce({ id: receiptId, status: "rejected" } as UploadResult);
+      return;
+    }
     if (scan.state === "refused") {
       refuse(item, scan.code, scan.message);
       announce({ id: receiptId, status: "rejected" } as UploadResult);
@@ -311,7 +344,7 @@ async function follow(item: ScanItem, receiptId: string) {
 async function send(item: ScanItem) {
   try {
     const { blob, name } = await prepare(item.file);
-    const result = await uploadReceipt(blob, name);
+    const result = await uploadReceipt(blob, name, item.allowDuplicate);
     if (result.status === "processing") {
       update(item.id, { uploaded: true, receiptId: result.id });
       announce(result); // it's on the tab now, as "Reading…"
@@ -325,7 +358,10 @@ async function send(item: ScanItem) {
       requireSignIn(item);
       return;
     }
-    if (err?.code === "duplicate") {
+    const existing = typeof err?.extra.receipt_id === "string" ? err.extra.receipt_id : undefined;
+    if (err?.code === "same_purchase") {
+      alreadyThere(item, err.message, existing);
+    } else if (err?.code === "duplicate") {
       update(item.id, {
         status: "duplicate",
         title: "Already on your tab",

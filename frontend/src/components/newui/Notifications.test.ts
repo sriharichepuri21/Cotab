@@ -54,6 +54,33 @@ describe("buildNotices", () => {
     expect(over.id).not.toBe(buildNotices([], [budget(false, 80)], [], [], now)[0].id);
   });
 
+  it("puts Tabby's duplicate warning first in line and opens the new copy", () => {
+    const insight = (id: string, kind: string): Insight => ({
+      id,
+      kind,
+      title: kind === "possible_duplicate" ? "Did you add Chevron twice?" : `Note ${id}`,
+      body: "",
+      data: kind === "possible_duplicate" ? { receipt_id: "new", other_id: "old" } : {},
+      severity: kind === "possible_duplicate" ? "warning" : "info",
+      observed_at: "2026-10-26T11:00:00Z",
+    });
+    const notices = buildNotices(
+      [],
+      [],
+      [
+        insight("a", "top_category"),
+        insight("b", "month_change"),
+        insight("d", "possible_duplicate"),
+      ],
+      [],
+      now
+    );
+    const dupe = notices.find((n) => n.id === "insight:d")!;
+    expect(dupe).toMatchObject({ go: "receipt", receiptId: "new", action: "Compare them" });
+    // The duplicate doesn't push the usual two insights out.
+    expect(notices).toHaveLength(3);
+  });
+
   it("shows rules Tabby ran this week, not chats, undone runs or old ones", () => {
     const notices = buildNotices(
       [],

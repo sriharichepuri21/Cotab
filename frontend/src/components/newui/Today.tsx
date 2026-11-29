@@ -53,6 +53,7 @@ export function Today({
   goSend,
   goOwed,
   openReceipt,
+  openReceiptId,
 }: {
   goActivity: () => void;
   goCircles: () => void;
@@ -63,6 +64,7 @@ export function Today({
   goSend: () => void;
   goOwed: (person?: string) => void;
   openReceipt: (r: Receipt) => void;
+  openReceiptId?: (id: string) => void;
 }) {
   const { data: user } = useMe();
   const summaryQ = useSummary(6);
@@ -403,12 +405,21 @@ export function Today({
                           <p className="mt-2 text-[13px] leading-relaxed text-glass-ink2">
                             {insight.body}
                           </p>
-                          <button
-                            onClick={goInsights}
-                            className="mt-4 border-b border-glass-ink pb-0.5 text-[13px] font-bold text-glass-pos"
-                          >
-                            See insights
-                          </button>
+                          {insight.kind === "possible_duplicate" && openReceiptId ? (
+                            <button
+                              onClick={() => openReceiptId(String(insight.data.receipt_id))}
+                              className="mt-4 border-b border-glass-ink pb-0.5 text-[13px] font-bold text-glass-pos"
+                            >
+                              Compare them
+                            </button>
+                          ) : (
+                            <button
+                              onClick={goInsights}
+                              className="mt-4 border-b border-glass-ink pb-0.5 text-[13px] font-bold text-glass-pos"
+                            >
+                              See insights
+                            </button>
+                          )}
                         </>
                       )
                     )}

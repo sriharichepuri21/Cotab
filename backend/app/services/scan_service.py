@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -39,6 +40,7 @@ from app.services import (
     budget_service,
     capture_service,
     extraction_service,
+    insight_service,
     notify,
     split_service,
     tabby_rules,
@@ -136,31 +138,84 @@ def apply_extraction(db: Session, receipt: Receipt, user_id: str, extraction) ->
     return split_service.replace_lines(db, receipt, user_id, extraction.line_items)
 
 
-def near_duplicate(db: Session, receipt: Receipt) -> Optional[str]:
-    """Another receipt with the same store, total and day, if there is one."""
-    if not receipt.purchased_at or not receipt.total:
+def _store(name: Optional[str]) -> List[str]:
+    """A store name's words, minus card-statement noise ("CHEVRON 0091 #22")."""
+    return [w for w in re.findall(r"[a-z]+", (name or "").lower()) if w != "the"]
+
+
+def same_store(a: Optional[str], b: Optional[str]) -> bool:
+    """ "Chevron" and "CHEVRON 0091234" are one store; a receipt and a card
+    screenshot of the same purchase rarely spell it the same way."""
+    x, y = _store(a), _store(b)
+    if not x or not y:
+        return x == y
+    short, long = sorted((x, y), key=len)
+    return long[: len(short)] == short or (x[0] == y[0] and len(x[0]) >= 4)
+
+
+def copy_on_tab(
+    db: Session,
+    user_id: str,
+    merchant: Optional[str],
+    total: Optional[float],
+    when: Optional[datetime],
+    not_id: Optional[str] = None,
+) -> Optional[str]:
+    """An expense already on the tab with the same store, total and day."""
+    if not when or not total:
         return None
-    day = receipt.purchased_at.date()
-    candidates = (
-        db.query(Receipt)
-        .filter(
-            Receipt.user_id == receipt.user_id,
-            Receipt.id != receipt.id,
-            Receipt.deleted_at.is_(None),
-            Receipt.total == receipt.total,
-            Receipt.status.in_(("extracted", "reviewed")),
-        )
-        .all()
+    query = db.query(Receipt).filter(
+        Receipt.user_id == user_id,
+        Receipt.deleted_at.is_(None),
+        Receipt.total == round(total, 2),
+        Receipt.status.in_(("extracted", "reviewed")),
     )
-    name = (receipt.merchant or "").strip().lower()
+    if not_id:
+        query = query.filter(Receipt.id != not_id)
+    candidates = query.order_by(Receipt.created_at).all()
     for other in candidates:
         if (
             other.purchased_at
-            and other.purchased_at.date() == day
-            and (other.merchant or "").strip().lower() == name
+            and other.purchased_at.date() == when.date()
+            and same_store(other.merchant, merchant)
         ):
             return other.id
     return None
+
+
+def near_duplicate(db: Session, receipt: Receipt) -> Optional[str]:
+    """Another receipt with the same store, total and day, if there is one."""
+    return copy_on_tab(
+        db,
+        receipt.user_id,
+        receipt.merchant,
+        receipt.total,
+        receipt.purchased_at,
+        not_id=receipt.id,
+    )
+
+
+def _money(amount: float, currency: Optional[str]) -> str:
+    code = currency or "USD"
+    return f"${amount:.2f}" if code == "USD" else f"{code} {amount:.2f}"
+
+
+def _tell_about_duplicate(db: Session, receipt: Receipt, other_id: str) -> None:
+    """Tabby's heads-up on Home and in Notifications; gone once either is deleted."""
+    store = receipt.merchant or "This receipt"
+    insight_service._save(
+        db,
+        receipt.user_id,
+        "possible_duplicate",
+        f"possible_duplicate:{receipt.id}",
+        f"Did you add {store} twice?",
+        f"{store} for {_money(receipt.total, receipt.currency)} on "
+        f"{receipt.purchased_at:%b} {receipt.purchased_at.day} matches one "
+        "already on your tab. "
+        "Open it to compare, and delete the extra if it is one.",
+        {"receipt_id": receipt.id, "other_id": other_id},
+        severity="warning",
+    )
 
 
 def info(receipt: Receipt) -> Dict[str, Any]:
@@ -187,6 +242,8 @@ class Outcome:
     matched_tap: bool = False
     possible_duplicate_of: Optional[str] = None
     budget_alerts: List[dict] = field(default_factory=list)
+    # Refused as "same_purchase": the expense already on the tab.
+    duplicate_of: Optional[str] = None
 
 
 def read(
@@ -252,6 +309,38 @@ def read(
         extraction.total,
         printed_date(extraction.date),
     )
+    allow_copy = info(receipt).get("allow_duplicate") or keep_if_refused
+    when = printed_date(extraction.date) or receipt.purchased_at
+    copy_of = (
+        None
+        if tap or allow_copy
+        else copy_on_tab(
+            db,
+            user_id,
+            extraction.merchant or extraction.merchant_raw,
+            extraction.total,
+            when,
+            not_id=receipt.id,
+        )
+    )
+    if copy_of:
+        store = extraction.merchant or extraction.merchant_raw or "this store"
+        message = (
+            f"Tabby already has this one: {store} for "
+            f"{_money(extraction.total, extraction.currency)} on "
+            f"{when:%b} {when.day}."
+        )
+        logger.info("Scan matched an expense on the tab (user=%s)", user_id)
+        receipt.status = "rejected"
+        receipt.error_message = message
+        receipt.deleted_at = datetime.now(timezone.utc)
+        receipt.image_sha256 = None  # so "Add anyway" can send the same file
+        _set_info(receipt, rejected="same_purchase", duplicate_of=copy_of)
+        db.commit()
+        if receipt.image_key:
+            s3_mod.delete_file(receipt.image_key)
+        return Outcome(receipt, "same_purchase", message, duplicate_of=copy_of)
+
     target = tap or receipt
     tapped_at = tap.purchased_at if tap else None
     resplit = apply_extraction(db, target, user_id, extraction)
@@ -278,7 +367,9 @@ def read(
     check_budget_alerts(db, user_id)
     tabby_rules.on_new_receipt(db, user_id, target)
     crossed = budget_service.check_after_upload(db, user_id, budgets_before)
-    duplicate_of = None if tap else near_duplicate(db, target)
+    duplicate_of = None if tap or allow_copy else near_duplicate(db, target)
+    if duplicate_of:
+        _tell_about_duplicate(db, target, duplicate_of)
     _set_info(
         target,
         matched_tap=tap is not None,
