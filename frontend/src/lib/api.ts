@@ -892,7 +892,7 @@ export interface SplitGroup {
   /** False when someone else made this tab and you joined it from their link. */
   is_owner?: boolean;
   /** "direct" for splitting straight with people, no group name. */
-  kind?: "group" | "direct";
+  kind?: "group" | "direct" | "collection";
 }
 export type PayMethod = "venmo" | "paypal" | "cashapp" | "zelle";
 export type PayHandles = Partial<Record<PayMethod, string>>;
@@ -936,7 +936,7 @@ export interface Settlement {
 export interface SplitSummary {
   group_id: string;
   group_name: string;
-  kind?: "group" | "direct";
+  kind?: "group" | "direct" | "collection";
   share_code: string;
   currency?: string;
   is_owner?: boolean;
@@ -1015,7 +1015,16 @@ export const createSplitGroup = (body: {
   name: string;
   my_name: string;
   members: SplitMemberInput[];
+  /** "collection": made from expenses picked in Activity. */
+  kind?: "group" | "collection";
 }) => apiJson<SplitGroup>("/api/v1/splits/groups", "POST", body);
+/** Put your picked expenses on a tab, split evenly among everyone on it. */
+export const addReceiptsToGroup = (groupId: string, receiptIds: string[]) =>
+  apiJson<{ added: number; already_here: number; on_another_tab: number; not_found: number }>(
+    `/api/v1/splits/groups/${groupId}/receipts`,
+    "POST",
+    { receipt_ids: receiptIds }
+  );
 export const listSplitGroups = () => apiFetch<SplitGroup[]>("/api/v1/splits/groups");
 /** The tab for splitting straight with these people; the same people always
  *  get the same tab, so the balance keeps one running total. */
@@ -1052,8 +1061,9 @@ export interface SplitBill {
   subtotal: number | null;
   tax: number | null;
   total: number;
-  line_items: Array<{ id: string; description: string; total_price: number }>;
+  line_items: Array<{ id: string; description: string; total_price: number; charge?: boolean }>;
   image: { url: string; kind: "photo" | "pdf" } | null;
+  mine: boolean;
 }
 export const getSplitBill = (groupId: string, splitId: string) =>
   apiFetch<SplitBill>(`/api/v1/splits/groups/${groupId}/splits/${splitId}/receipt`);

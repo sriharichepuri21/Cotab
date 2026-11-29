@@ -3306,7 +3306,12 @@ export default function NewApp() {
                   openReceipt={setReceipt}
                 />
               )}{" "}
-              {!panel && tab === "activity" && <Activity openReceipt={setReceipt} />}{" "}
+              {!panel && tab === "activity" && (
+                <Activity
+                  openReceipt={setReceipt}
+                  openTab={(id) => go({ tab: "circles", group: id })}
+                />
+              )}{" "}
               {!panel && tab === "circles" && (
                 <Tabs
                   initialDetail={groupId}

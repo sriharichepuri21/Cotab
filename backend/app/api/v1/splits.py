@@ -18,6 +18,7 @@ from app.api.v1.split_schemas import (
     MemberName,
     MemberPhone,
     PayHandles,
+    ReceiptsAdd,
     ReminderCreate,
     SettlementCreate,
     SplitCreate,
@@ -77,6 +78,39 @@ def _group_for(db: Session, group_id: str, user: User) -> SplitGroup:
 
 def _live_members(group: SplitGroup) -> list:
     return [m for m in group.members if m.deleted_at is None]
+
+
+def _receipt_to_split(
+    db: Session, receipt_id: str, user: User, group: Optional[SplitGroup] = None
+) -> Receipt:
+    """A receipt this person may split: their own, or one already on a tab
+    they're on (in `group` when given), since everyone on a tab can change
+    how its expenses are shared. 404 otherwise."""
+    receipt = (
+        db.query(Receipt)
+        .filter(Receipt.id == receipt_id, Receipt.deleted_at.is_(None))
+        .first()
+    )
+    if receipt and receipt.user_id != user.id:
+        tabs = (
+            [group.id]
+            if group
+            else [g.id for g in split_service.groups_for_user(db, user.id)]
+        )
+        on_tab = (
+            db.query(ReceiptSplit.id)
+            .filter(
+                ReceiptSplit.receipt_id == receipt.id,
+                ReceiptSplit.group_id.in_(tabs),
+                ReceiptSplit.deleted_at.is_(None),
+            )
+            .first()
+        )
+        if not on_tab:
+            receipt = None
+    if not receipt:
+        raise HTTPException(status_code=404, detail="Receipt not found")
+    return receipt
 
 
 def _group_out(db: Session, group: SplitGroup, user_id: str) -> GroupOut:
@@ -251,7 +285,10 @@ def create_group(
         ordered.extend(_distinct_people(db, taken, [m]))
     typed = [m for m in ordered if not isinstance(m, str)]
     group = SplitGroup(
-        owner_id=user.id, name=body.name.strip() or "Split", share_code=uuid.uuid4().hex
+        owner_id=user.id,
+        name=body.name.strip() or "Split",
+        share_code=uuid.uuid4().hex,
+        kind=body.kind,
     )
     db.add(group)
     db.flush()
@@ -304,18 +341,7 @@ def add_split(
     user: User = Depends(get_current_user),
 ):
     group = _group_for(db, group_id, user)
-
-    receipt = (
-        db.query(Receipt)
-        .filter(
-            Receipt.id == body.receipt_id,
-            Receipt.user_id == user.id,
-            Receipt.deleted_at.is_(None),
-        )
-        .first()
-    )
-    if not receipt:
-        raise HTTPException(status_code=404, detail="Receipt not found")
+    receipt = _receipt_to_split(db, body.receipt_id, user, group)
 
     members = {m.name: m for m in _live_members(group)}
     if body.paid_by not in members:
@@ -410,6 +436,55 @@ def add_split(
     )
 
 
+@router.post("/groups/{group_id}/receipts")
+def add_receipts(
+    group_id: str,
+    body: ReceiptsAdd,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Put expenses picked in Activity on a tab, split evenly among everyone
+    on it and paid by you. Skips what isn't yours, is already on this tab, or
+    is already split on another (it would count twice)."""
+    group = _group_for(db, group_id, user)
+    members = _live_members(group)
+    me = next((m for m in members if m.user_id == user.id), None)
+    if not me:
+        raise HTTPException(status_code=400, detail="You're not on this tab.")
+    receipts = (
+        db.query(Receipt)
+        .filter(
+            Receipt.id.in_(set(body.receipt_ids)),
+            Receipt.user_id == user.id,
+            Receipt.deleted_at.is_(None),
+        )
+        .all()
+    )
+    on_tabs = {
+        split.receipt_id: split.group_id
+        for split in db.query(ReceiptSplit).filter(
+            ReceiptSplit.receipt_id.in_([r.id for r in receipts]),
+            ReceiptSplit.deleted_at.is_(None),
+        )
+    }
+    added, elsewhere = 0, 0
+    for receipt in receipts:
+        if receipt.id in on_tabs:
+            elsewhere += on_tabs[receipt.id] != group.id
+            continue
+        shares = calculate_even_shares(
+            receipt.total or 0, [m.id for m in members], paid_by=me.id
+        )
+        create_split(db, group.id, receipt.id, me.id, shares)
+        added += 1
+    return {
+        "added": added,
+        "already_here": len(receipts) - added - elsewhere,
+        "on_another_tab": elsewhere,
+        "not_found": len(set(body.receipt_ids)) - len(receipts),
+    }
+
+
 @router.delete("/groups/{group_id}/splits/{split_id}")
 def delete_split(
     group_id: str,
@@ -488,11 +563,15 @@ def get_split_receipt(
                 "id": line.id,
                 "description": line.description or line.item_name,
                 "total_price": line.total_price,
+                # Fees and tips split with tax, not as an item someone had.
+                "charge": line.charge,
             }
             for line in receipt.line_items
             if line.deleted_at is None
         ],
         "image": image,
+        # Lets a friend's editor know they're not the one who uploaded it.
+        "mine": receipt.user_id == user.id,
     }
 
 
@@ -704,6 +783,9 @@ def add_member(
         )
     member = SplitMember(group_id=group.id, name=name[:255], email=(body.email or None))
     db.add(member)
+    if group.kind == "collection":
+        db.flush()
+        split_service.include_member(db, group, member.id)
     if identified:
         _check_phone_rate(user)
         db.flush()
@@ -1053,6 +1135,9 @@ def join_group(
             group_id=group.id, name=name, email=user.email, user_id=user.id
         )
         db.add(mine)
+        if group.kind == "collection":
+            db.flush()
+            split_service.include_member(db, group, mine.id)
     db.commit()
     return {"group_id": group.id, "member_id": mine.id}
 
@@ -1064,17 +1149,7 @@ def preview_split(
     user: User = Depends(get_current_user),
 ):
     """Each person's share before saving, so the split screen can show it live."""
-    receipt = (
-        db.query(Receipt)
-        .filter(
-            Receipt.id == body.receipt_id,
-            Receipt.user_id == user.id,
-            Receipt.deleted_at.is_(None),
-        )
-        .first()
-    )
-    if not receipt:
-        raise HTTPException(status_code=404, detail="Receipt not found")
+    receipt = _receipt_to_split(db, body.receipt_id, user)
     names = list(dict.fromkeys(n for n in body.members if n.strip()))
     if body.paid_by not in names:
         raise HTTPException(status_code=400, detail="paid_by must be one of members")

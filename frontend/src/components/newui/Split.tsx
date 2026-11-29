@@ -320,7 +320,9 @@ export function SplitSheet({
                     <b className="block text-[13px]">{shownName(name)}</b>
                     <span className="block truncate text-[12px] text-glass-soft">
                       {name === meOnTab
-                        ? "Receipt owner"
+                        ? receipt.uploadedByMe === false
+                          ? "On this tab"
+                          : "Receipt owner"
                         : pick
                           ? `On Cotab${last4(pick) ? ` · ••• ${last4(pick)}` : ""}`
                           : friend?.phone || friend?.email

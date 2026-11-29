@@ -3,10 +3,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const bulkAction = vi.fn();
 const createSavedView = vi.fn();
+const createSplitGroup = vi.fn();
+const addReceiptsToGroup = vi.fn();
 vi.mock("@/lib/api", () => ({
   CATEGORIES: ["groceries", "dining"],
   bulkAction: (...a: unknown[]) => bulkAction(...a),
   createSavedView: (...a: unknown[]) => createSavedView(...a),
+  createSplitGroup: (...a: unknown[]) => createSplitGroup(...a),
+  addReceiptsToGroup: (...a: unknown[]) => addReceiptsToGroup(...a),
+  getSplitBill: vi.fn(),
   deleteSavedView: vi.fn(),
   reviewReceipt: vi.fn(),
 }));
@@ -28,8 +33,43 @@ const ROWS = [
   { ...receipt("a", "Costco", 77.57, 25.86), purchased_at: "2026-11-22T12:00:00+00:00" },
   receipt("b", "Blue Bottle", 11.62, null),
 ];
+const TRIP = {
+  id: "g1",
+  name: "Leavenworth trip",
+  kind: "collection",
+  share_code: "abc",
+  members: [{ id: "m1", name: "Ada" }],
+};
 vi.mock("@/lib/data", () => ({
   invalidateSpending: vi.fn(),
+  invalidateSplits: vi.fn(),
+  useMe: () => ({ data: { id: "u1", full_name: "Ada", email: "ada@example.com" } }),
+  useGroups: () => ({ data: [TRIP] }),
+  useGroup: () => ({
+    data: {
+      group_id: "g1",
+      group_name: "Leavenworth trip",
+      share_code: "abc",
+      currency: "USD",
+      me: "m1",
+      total_spend: 77.57,
+      members: [{ id: "m1", name: "Ada" }],
+      splits: [
+        {
+          split_id: "s1",
+          receipt_id: "a",
+          merchant: "Costco",
+          purchased_at: "2026-11-22T12:00:00+00:00",
+          currency: "USD",
+          total: 77.57,
+          mode: "even",
+          tax_mode: "pro_rata",
+          paid_by: "Ada",
+          shares: [],
+        },
+      ],
+    },
+  }),
   useInsights: () => ({ data: [] }),
   useSavedViews: () => ({ data: [] }),
   useSummary: () => ({ data: { this_month: { total_spent: 37.48, currency: "USD" } } }),
@@ -45,6 +85,8 @@ beforeEach(() => {
   pages.mockReset();
   bulkAction.mockReset();
   createSavedView.mockReset();
+  createSplitGroup.mockReset();
+  addReceiptsToGroup.mockReset();
 });
 afterEach(cleanup);
 
@@ -125,6 +167,7 @@ describe("Activity", () => {
     bulkAction.mockResolvedValue({});
     render(<Activity openReceipt={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Select expenses" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     fireEvent.click(screen.getByRole("button", { name: "Categorize" }));
     const sheet = screen.getByText("Categorize 2").closest("section")!;
     fireEvent.click(within(sheet).getByRole("button", { name: "Groceries" }));
@@ -137,10 +180,50 @@ describe("Activity", () => {
     bulkAction.mockResolvedValue({});
     render(<Activity openReceipt={vi.fn()} />);
     fireEvent.click(screen.getByRole("button", { name: "Select expenses" }));
+    fireEvent.click(screen.getByRole("button", { name: "Select all" }));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(bulkAction).not.toHaveBeenCalled();
     const sheet = screen.getByRole("dialog");
     fireEvent.click(within(sheet).getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(bulkAction).toHaveBeenCalledWith(["a", "b"], "delete"));
+  });
+
+  it("picks expenses one tap at a time instead of opening them", () => {
+    const openReceipt = vi.fn();
+    render(<Activity openReceipt={openReceipt} />);
+    fireEvent.click(screen.getByRole("button", { name: "Select expenses" }));
+    expect(screen.getByText("Tap expenses to pick them")).toBeTruthy();
+    fireEvent.click(screen.getByText("Costco"));
+    expect(openReceipt).not.toHaveBeenCalled();
+    expect(screen.getByText("1 selected · $77.57")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Done" }));
+    fireEvent.click(screen.getByText("Costco"));
+    expect(openReceipt).toHaveBeenCalled();
+  });
+
+  it("makes a named group from the picked expenses and opens it", async () => {
+    createSplitGroup.mockResolvedValue({ id: "g1", name: "Leavenworth trip" });
+    addReceiptsToGroup.mockResolvedValue({
+      added: 1,
+      already_here: 0,
+      on_another_tab: 0,
+      not_found: 0,
+    });
+    render(<Activity openReceipt={vi.fn()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Select expenses" }));
+    fireEvent.click(screen.getByText("Costco"));
+    fireEvent.click(screen.getByRole("button", { name: /Make a group/ }));
+    fireEvent.change(screen.getByPlaceholderText("Leavenworth trip"), {
+      target: { value: "Leavenworth trip" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create group" }));
+    await waitFor(() => expect(addReceiptsToGroup).toHaveBeenCalledWith("g1", ["a"]));
+    expect(createSplitGroup).toHaveBeenCalledWith(
+      expect.objectContaining({ name: "Leavenworth trip", kind: "collection", members: [] })
+    );
+    expect(await screen.findByText("1 expense added to Leavenworth trip.")).toBeTruthy();
+    expect(screen.getByRole("radio", { name: "groups" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("button", { name: /Invite/ })).toBeTruthy();
+    expect(screen.getByText(/Nov 22 · You paid/)).toBeTruthy();
   });
 });

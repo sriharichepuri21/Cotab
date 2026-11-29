@@ -17,6 +17,13 @@ class GroupCreate(BaseModel):
     name: str = "Split"
     my_name: str
     members: List[Union[str, MemberInput]]
+    # "collection": made from expenses picked in Activity. Its even splits
+    # take in whoever joins later.
+    kind: Literal["group", "collection"] = "group"
+
+
+class ReceiptsAdd(BaseModel):
+    receipt_ids: List[str] = Field(..., min_length=1, max_length=200)
 
 
 class GroupOut(BaseModel):
