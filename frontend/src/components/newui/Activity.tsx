@@ -22,7 +22,7 @@ import {
   useSavedViews,
   useSummary,
 } from "@/lib/data";
-import { categoryLabel } from "@/lib/format";
+import { categoryLabel, dayLabel } from "@/lib/format";
 import { tabbyArt } from "@/lib/tabby";
 
 import {
@@ -40,9 +40,10 @@ type Scope = "everything" | "mine" | "shared";
 type Range = "this" | "last" | "custom" | "any";
 const SORTS = {
   "Newest first": { sort: "date", order: "desc" },
+  "Recent uploads": { sort: "created", order: "desc" },
   "Oldest first": { sort: "date", order: "asc" },
-  "Highest amount": { sort: "amount", order: "desc" },
-  "Lowest amount": { sort: "amount", order: "asc" },
+  "High to low": { sort: "amount", order: "desc" },
+  "Low to high": { sort: "amount", order: "asc" },
 } as const;
 type SortName = keyof typeof SORTS;
 type Status = "Any status" | "Needs review" | "Split" | "Unsplit";
@@ -199,7 +200,24 @@ export function Activity({ openReceipt }: { openReceipt: (r: Receipt) => void })
             </button>
           ))}
         </div>
-        <div className="mt-3 flex items-center gap-2 overflow-x-auto pb-1">
+        <div
+          role="radiogroup"
+          aria-label="Sort"
+          className="mt-3 flex items-center gap-2 overflow-x-auto pb-1"
+        >
+          {(Object.keys(SORTS) as SortName[]).map((s) => (
+            <button
+              key={s}
+              role="radio"
+              aria-checked={sort === s}
+              onClick={() => setSort(s)}
+              className={`min-h-9 shrink-0 rounded-full px-3 text-[11px] font-bold ${sort === s ? "glass-cta text-white" : "ios-chip"}`}
+            >
+              {s}
+            </button>
+          ))}
+        </div>
+        <div className="mt-2 flex items-center gap-2 overflow-x-auto pb-1">
           {views.map((view) => (
             <span
               key={view.id}
@@ -258,7 +276,10 @@ export function Activity({ openReceipt }: { openReceipt: (r: Receipt) => void })
                         className="h-5 w-5 shrink-0 accent-[var(--label)]"
                       />
                     )}
-                    <ReceiptRow item={r} onClick={() => openReceipt(r)} />
+                    <ReceiptRow
+                      item={{ ...r, note: `${dayLabel(r.purchasedAt ?? null)} · ${r.note}` }}
+                      onClick={() => openReceipt(r)}
+                    />
                   </div>
                 ))}
               </div>

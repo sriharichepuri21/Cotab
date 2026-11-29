@@ -24,7 +24,10 @@ const receipt = (id: string, merchant: string, total: number, my_share: number |
   line_items: [],
   purchased_at: null,
 });
-const ROWS = [receipt("a", "Costco", 77.57, 25.86), receipt("b", "Blue Bottle", 11.62, null)];
+const ROWS = [
+  { ...receipt("a", "Costco", 77.57, 25.86), purchased_at: "2026-11-22T12:00:00+00:00" },
+  receipt("b", "Blue Bottle", 11.62, null),
+];
 vi.mock("@/lib/data", () => ({
   invalidateSpending: vi.fn(),
   useInsights: () => ({ data: [] }),
@@ -59,6 +62,21 @@ describe("Activity", () => {
     render(<Activity openReceipt={vi.fn()} />);
     expect(screen.getByText(/2 of 2 expenses · \$37\.48 yours/)).toBeTruthy();
     expect(lastQuery()).toMatchObject({ sort: "date", order: "desc" });
+  });
+
+  it("shows each expense's date", () => {
+    render(<Activity openReceipt={vi.fn()} />);
+    expect(screen.getByText(/Nov 22 · Dining/)).toBeTruthy();
+    expect(screen.getByText(/No date · Dining/)).toBeTruthy();
+  });
+
+  it("sorts from the chips on top", () => {
+    render(<Activity openReceipt={vi.fn()} />);
+    const sorts = within(screen.getByRole("radiogroup", { name: "Sort" }));
+    fireEvent.click(sorts.getByRole("radio", { name: "Recent uploads" }));
+    expect(lastQuery()).toMatchObject({ sort: "created", order: "desc" });
+    fireEvent.click(sorts.getByRole("radio", { name: "Low to high" }));
+    expect(lastQuery()).toMatchObject({ sort: "amount", order: "asc" });
   });
 
   it("splits Mine from Shared by whether a receipt is split", () => {
