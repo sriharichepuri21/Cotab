@@ -840,6 +840,53 @@ def reshare(
     return out
 
 
+def include_member(
+    db: Session, group: SplitGroup, member_id: str
+) -> List[ReceiptSplit]:
+    """Someone joined a collection: each even split that covered everyone
+    already on it now covers them too. Splits narrowed to some people, split
+    another way, or partly paid back stay as they are."""
+    db.flush()
+    before = {
+        m.id
+        for m in db.query(SplitMember).filter(
+            SplitMember.group_id == group.id,
+            SplitMember.deleted_at.is_(None),
+            SplitMember.id != member_id,
+        )
+    }
+    changed = []
+    for split in db.query(ReceiptSplit).filter(
+        ReceiptSplit.group_id == group.id,
+        ReceiptSplit.deleted_at.is_(None),
+        ReceiptSplit.mode == "even",
+    ):
+        rows = {
+            row.member_id: row
+            for row in db.query(SplitShare).filter(
+                SplitShare.split_id == split.id, SplitShare.deleted_at.is_(None)
+            )
+        }
+        people = {split.paid_by_member_id, *rows}
+        if member_id in people or not before <= people:
+            continue
+        if any(row.settled for row in rows.values()):
+            continue
+        receipt = db.get(Receipt, split.receipt_id)
+        shares = calculate_even_shares(
+            (receipt.total if receipt else 0) or 0,
+            [split.paid_by_member_id, *rows, member_id],
+            paid_by=split.paid_by_member_id,
+        )
+        for mid, row in rows.items():
+            row.amount = shares.get(mid, 0.0)
+        db.add(
+            SplitShare(split_id=split.id, member_id=member_id, amount=shares[member_id])
+        )
+        changed.append(split)
+    return changed
+
+
 def same_item(line: ReceiptLineItem) -> str:
     """What makes two readings of a receipt line the same item."""
     return line.item_key or price_memory.item_key(

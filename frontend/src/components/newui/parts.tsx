@@ -52,6 +52,8 @@ export type Receipt = {
   lineItems?: LineItem[];
   /** The tab it's split on, when it is. */
   splitTab?: string | null;
+  /** False when a friend uploaded it and you're editing its split on a tab. */
+  uploadedByMe?: boolean;
 };
 
 export function receiptFromApi(receipt: ApiReceipt): Receipt {

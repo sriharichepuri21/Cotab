@@ -25,6 +25,7 @@ import {
 import { categoryLabel, dayLabel } from "@/lib/format";
 import { tabbyArt } from "@/lib/tabby";
 
+import { GroupsView, MakeGroupSheet } from "./ActivityGroups";
 import {
   DemoSheet,
   Header,
@@ -36,7 +37,7 @@ import {
   type Receipt,
 } from "./parts";
 
-type Scope = "everything" | "mine" | "shared";
+type Scope = "everything" | "mine" | "shared" | "groups";
 type Range = "this" | "last" | "custom" | "any";
 const SORTS = {
   "Newest first": { sort: "date", order: "desc" },
@@ -63,8 +64,18 @@ export function rangeDates(range: Range, now = new Date()): [string?, string?] {
 }
 
 /** Every expense, searchable and filterable; totals are your share. */
-export function Activity({ openReceipt }: { openReceipt: (r: Receipt) => void }) {
+export function Activity({
+  openReceipt,
+  openTab,
+}: {
+  openReceipt: (r: Receipt) => void;
+  /** A group's tab, for settling up. */
+  openTab?: (groupId: string) => void;
+}) {
   const [scope, setScope] = useState<Scope>("everything");
+  const [groupId, setGroupId] = useState<string | null>(null);
+  const [groupNote, setGroupNote] = useState("");
+  const [selecting, setSelecting] = useState(false);
   const [showFilters, setShowFilters] = useState(false);
   const [category, setCategory] = useState("");
   const [sort, setSort] = useState<SortName>("Newest first");
@@ -74,7 +85,7 @@ export function Activity({ openReceipt }: { openReceipt: (r: Receipt) => void })
   const [custom, setCustom] = useState<[string, string]>(["", ""]);
   const [viewName, setViewName] = useState("");
   const [selected, setSelected] = useState<string[]>([]);
-  const [bulk, setBulk] = useState<"categorize" | "delete" | null>(null);
+  const [bulk, setBulk] = useState<"categorize" | "delete" | "group" | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
 
@@ -108,6 +119,16 @@ export function Activity({ openReceipt }: { openReceipt: (r: Receipt) => void })
   const monthName = new Date().toLocaleDateString("en-US", { month: "long" });
   const rows = useStaggerIn<HTMLDivElement>("activity-rows", visible.length > 0);
 
+  function stopSelecting() {
+    setSelecting(false);
+    setSelected([]);
+  }
+  const toggle = (id: string) =>
+    setSelected((current) =>
+      current.includes(id) ? current.filter((x) => x !== id) : [...current, id]
+    );
+  const picked = list.rows.filter((r) => selected.includes(r.id));
+
   function applyView(view: SavedView) {
     const f = view.filters;
     setQuery(f.q ?? "");
@@ -129,7 +150,7 @@ export function Activity({ openReceipt }: { openReceipt: (r: Receipt) => void })
     try {
       await action();
       invalidateSpending();
-      setSelected([]);
+      stopSelecting();
       setBulk(null);
     } catch (e) {
       setProblem((e as Error).message);
@@ -186,163 +207,208 @@ export function Activity({ openReceipt }: { openReceipt: (r: Receipt) => void })
         <div
           role="radiogroup"
           aria-label="Show"
-          className="seg mt-4 grid grid-cols-3 rounded-full bg-black/[0.06] p-1 text-[12px] font-bold"
+          className="seg mt-4 grid grid-cols-4 rounded-full bg-black/[0.06] p-1 text-[12px] font-bold"
         >
-          {(["everything", "mine", "shared"] as const).map((option) => (
+          {(["everything", "mine", "shared", "groups"] as const).map((option) => (
             <button
               key={option}
               role="radio"
               aria-checked={scope === option}
-              onClick={() => setScope(option)}
-              className={`rounded-full px-3 py-2.5 capitalize ${scope === option ? "seg-on glass-surface shadow-sm" : "text-glass-soft"}`}
+              onClick={() => {
+                setScope(option);
+                setGroupNote("");
+                if (option === "groups") stopSelecting();
+              }}
+              className={`rounded-full px-2 py-2.5 capitalize ${scope === option ? "seg-on glass-surface shadow-sm" : "text-glass-soft"}`}
             >
               {option}
             </button>
           ))}
         </div>
-        <div
-          role="radiogroup"
-          aria-label="Sort"
-          className="mt-3 flex items-center gap-2 overflow-x-auto pb-1"
-        >
-          {(Object.keys(SORTS) as SortName[]).map((s) => (
-            <button
-              key={s}
-              role="radio"
-              aria-checked={sort === s}
-              onClick={() => setSort(s)}
-              className={`min-h-9 shrink-0 rounded-full px-3 text-[11px] font-bold ${sort === s ? "glass-cta text-white" : "ios-chip"}`}
+        {scope === "groups" ? (
+          <GroupsView
+            groupId={groupId}
+            setGroupId={(id) => {
+              setGroupId(id);
+              setGroupNote("");
+            }}
+            note={groupNote}
+            openTab={openTab}
+          />
+        ) : (
+          <>
+            <div
+              role="radiogroup"
+              aria-label="Sort"
+              className="mt-3 flex items-center gap-2 overflow-x-auto pb-1"
             >
-              {s}
-            </button>
-          ))}
-        </div>
-        <div className="mt-2 flex items-center gap-2 overflow-x-auto pb-1">
-          {views.map((view) => (
-            <span
-              key={view.id}
-              className="ios-chip flex min-h-9 shrink-0 items-center rounded-full pl-3 text-[11px] font-semibold"
-            >
-              <button onClick={() => applyView(view)}>{view.name}</button>
+              {(Object.keys(SORTS) as SortName[]).map((s) => (
+                <button
+                  key={s}
+                  role="radio"
+                  aria-checked={sort === s}
+                  onClick={() => setSort(s)}
+                  className={`min-h-9 shrink-0 rounded-full px-3 text-[11px] font-bold ${sort === s ? "glass-cta text-white" : "ios-chip"}`}
+                >
+                  {s}
+                </button>
+              ))}
+            </div>
+            <div className="mt-2 flex items-center gap-2 overflow-x-auto pb-1">
+              {views.map((view) => (
+                <span
+                  key={view.id}
+                  className="ios-chip flex min-h-9 shrink-0 items-center rounded-full pl-3 text-[11px] font-semibold"
+                >
+                  <button onClick={() => applyView(view)}>{view.name}</button>
+                  <button
+                    aria-label={`Remove saved view ${view.name}`}
+                    onClick={async () => {
+                      await deleteSavedView(view.id);
+                      invalidate("views");
+                    }}
+                    className="grid h-9 w-8 place-items-center text-glass-soft"
+                  >
+                    <Icon name="close" size={14} />
+                  </button>
+                </span>
+              ))}
               <button
-                aria-label={`Remove saved view ${view.name}`}
-                onClick={async () => {
-                  await deleteSavedView(view.id);
-                  invalidate("views");
-                }}
-                className="grid h-9 w-8 place-items-center text-glass-soft"
+                onClick={() => setShowFilters(true)}
+                className="min-h-9 shrink-0 rounded-full px-3 text-[11px] font-bold text-glass-pos"
               >
-                <Icon name="close" size={14} />
+                + Saved view
               </button>
-            </span>
-          ))}
-          <button
-            onClick={() => setShowFilters(true)}
-            className="min-h-9 shrink-0 rounded-full px-3 text-[11px] font-bold text-glass-pos"
-          >
-            + Saved view
-          </button>
-        </div>
-        <div className="mt-5">
-          <p className="mb-2 text-[11px] font-bold uppercase tracking-[.14em] text-glass-soft">
-            {visible.length} of {list.total} expense{list.total === 1 ? "" : "s"} ·{" "}
-            {scanMoney(yours / 100, currency)} yours
-          </p>
-          {list.error && (
-            <p
-              role="alert"
-              className="rounded-[16px] glass-tint-neg p-4 text-[13px] text-glass-neg"
-            >
-              Couldn&apos;t load your activity. Check your connection and try again.
-            </p>
-          )}
-          {visible.length > 0 ? (
-            <Ticket className="rounded-[20px] px-4">
-              <div ref={rows}>
-                {visible.map((r, i) => (
-                  <div key={r.id} className={`flex items-center gap-2 ${i ? "ios-divider" : ""}`}>
-                    {selected.length > 0 && (
-                      <input
-                        aria-label={`Select ${shopName(r.merchant)}`}
-                        type="checkbox"
-                        checked={selected.includes(r.id!)}
-                        onChange={() =>
-                          setSelected((current) =>
-                            current.includes(r.id!)
-                              ? current.filter((id) => id !== r.id)
-                              : [...current, r.id!]
-                          )
-                        }
-                        className="h-5 w-5 shrink-0 accent-[var(--label)]"
-                      />
+            </div>
+            <div className="mt-5">
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <p className="text-[11px] font-bold uppercase tracking-[.14em] text-glass-soft">
+                  {visible.length} of {list.total} expense{list.total === 1 ? "" : "s"} ·{" "}
+                  {scanMoney(yours / 100, currency)} yours
+                </p>
+                {visible.length > 0 && (
+                  <span className="flex shrink-0 gap-3">
+                    {selecting && (
+                      <button
+                        onClick={() => setSelected(visible.map((r) => r.id!))}
+                        className="min-h-9 text-[11px] font-bold text-glass-pos"
+                      >
+                        Select all
+                      </button>
                     )}
-                    <ReceiptRow
-                      item={{ ...r, note: `${dayLabel(r.purchasedAt ?? null)} · ${r.note}` }}
-                      onClick={() => openReceipt(r)}
-                    />
-                  </div>
-                ))}
+                    <button
+                      onClick={() => (selecting ? stopSelecting() : setSelecting(true))}
+                      className="min-h-9 text-[11px] font-bold text-glass-pos"
+                    >
+                      {selecting ? "Done" : "Select expenses"}
+                    </button>
+                  </span>
+                )}
               </div>
-            </Ticket>
-          ) : (
-            !list.loading &&
-            !list.error && (
-              <p className="ios-surface rounded-[20px] p-4 text-[13px]">
-                Nothing matches. Try another filter or date.
-              </p>
-            )
-          )}
-          <div className="mt-3 flex items-center justify-between">
-            {visible.length > 0 && (
-              <button
-                onClick={() => setSelected(selected.length ? [] : visible.map((r) => r.id!))}
-                className="min-h-10 text-[11px] font-bold text-glass-pos"
-              >
-                {selected.length ? "Cancel selection" : "Select expenses"}
-              </button>
-            )}
-            {list.hasMore && (
-              <button
-                onClick={() => list.loadMore()}
-                className="min-h-10 text-[11px] font-bold text-glass-pos"
-              >
-                Show more
-              </button>
-            )}
-          </div>
-        </div>
-        {selected.length > 0 && (
-          <div className="fixed inset-x-4 bottom-28 z-30 mx-auto flex max-w-[398px] items-center gap-2 rounded-[18px] bg-[#141816] p-3 text-white shadow-xl">
-            <b className="flex-1 text-[12px]">{selected.length} selected</b>
-            <button
-              disabled={busy}
-              onClick={() => setBulk("categorize")}
-              className="min-h-10 rounded-full bg-white/10 px-3 text-[11px] font-bold"
-            >
-              Categorize
-            </button>
-            <button
-              disabled={busy}
-              onClick={() =>
-                run(() =>
-                  Promise.all(
-                    list.rows
-                      .filter((r) => selected.includes(r.id) && r.status === "extracted")
-                      .map((r) => reviewReceipt(r.id, {}))
-                  )
+              {list.error && (
+                <p
+                  role="alert"
+                  className="rounded-[16px] glass-tint-neg p-4 text-[13px] text-glass-neg"
+                >
+                  Couldn&apos;t load your activity. Check your connection and try again.
+                </p>
+              )}
+              {visible.length > 0 ? (
+                <Ticket className="rounded-[20px] px-4">
+                  <div ref={rows}>
+                    {visible.map((r, i) => (
+                      <div
+                        key={r.id}
+                        className={`flex items-center gap-2 ${i ? "ios-divider" : ""}`}
+                      >
+                        {selecting && (
+                          <input
+                            aria-label={`Select ${shopName(r.merchant)}`}
+                            type="checkbox"
+                            checked={selected.includes(r.id!)}
+                            onChange={() => toggle(r.id!)}
+                            className="h-5 w-5 shrink-0 accent-[var(--label)]"
+                          />
+                        )}
+                        <ReceiptRow
+                          item={{ ...r, note: `${dayLabel(r.purchasedAt ?? null)} · ${r.note}` }}
+                          onClick={() => (selecting ? toggle(r.id!) : openReceipt(r))}
+                        />
+                      </div>
+                    ))}
+                  </div>
+                </Ticket>
+              ) : (
+                !list.loading &&
+                !list.error && (
+                  <p className="ios-surface rounded-[20px] p-4 text-[13px]">
+                    Nothing matches. Try another filter or date.
+                  </p>
                 )
-              }
-              className="min-h-10 rounded-full bg-white/10 px-3 text-[11px] font-bold"
-            >
-              Mark checked
-            </button>
-            <button
-              disabled={busy}
-              onClick={() => setBulk("delete")}
-              className="min-h-10 rounded-full bg-white/10 px-3 text-[11px] font-bold"
-            >
-              Delete
-            </button>
+              )}
+              <div className="mt-3 flex items-center justify-end">
+                {list.hasMore && (
+                  <button
+                    onClick={() => list.loadMore()}
+                    className="min-h-10 text-[11px] font-bold text-glass-pos"
+                  >
+                    Show more
+                  </button>
+                )}
+              </div>
+            </div>
+          </>
+        )}
+        {selecting && scope !== "groups" && (
+          <div className="fixed inset-x-4 bottom-28 z-30 mx-auto max-w-[398px] rounded-[18px] bg-[#141816] p-3 text-white shadow-xl">
+            <div className="flex items-center gap-2">
+              <b className="flex-1 text-[12px]">
+                {selected.length
+                  ? `${selected.length} selected · ${scanMoney(
+                      picked.reduce((sum, r) => sum + r.total, 0),
+                      currency
+                    )}`
+                  : "Tap expenses to pick them"}
+              </b>
+              <button
+                disabled={busy || !selected.length}
+                onClick={() => setBulk("group")}
+                className="flex min-h-10 items-center gap-1.5 rounded-full bg-white px-4 text-[12px] font-bold text-[#141816] disabled:opacity-40"
+              >
+                <Icon name="group_add" size={16} /> Make a group
+              </button>
+            </div>
+            <div className="mt-2 flex gap-2">
+              <button
+                disabled={busy || !selected.length}
+                onClick={() => setBulk("categorize")}
+                className="min-h-10 rounded-full bg-white/10 px-3 text-[11px] font-bold"
+              >
+                Categorize
+              </button>
+              <button
+                disabled={busy || !selected.length}
+                onClick={() =>
+                  run(() =>
+                    Promise.all(
+                      list.rows
+                        .filter((r) => selected.includes(r.id) && r.status === "extracted")
+                        .map((r) => reviewReceipt(r.id, {}))
+                    )
+                  )
+                }
+                className="min-h-10 rounded-full bg-white/10 px-3 text-[11px] font-bold"
+              >
+                Mark checked
+              </button>
+              <button
+                disabled={busy || !selected.length}
+                onClick={() => setBulk("delete")}
+                className="min-h-10 rounded-full bg-white/10 px-3 text-[11px] font-bold"
+              >
+                Delete
+              </button>
+            </div>
           </div>
         )}
         {problem && !showFilters && !bulk && (
@@ -360,6 +426,21 @@ export function Activity({ openReceipt }: { openReceipt: (r: Receipt) => void })
           </section>
         )}
       </main>
+      {bulk === "group" && (
+        <MakeGroupSheet
+          receiptIds={selected}
+          total={picked.reduce((sum, r) => sum + r.total, 0)}
+          currency={currency}
+          close={() => setBulk(null)}
+          done={(id, message) => {
+            setBulk(null);
+            stopSelecting();
+            setGroupId(id);
+            setGroupNote(message);
+            setScope("groups");
+          }}
+        />
+      )}
       {bulk === "delete" && (
         <DemoSheet
           title={`Delete ${selected.length} expense${selected.length === 1 ? "" : "s"}?`}
