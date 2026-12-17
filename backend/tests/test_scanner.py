@@ -373,3 +373,26 @@ def test_delivery_apps_and_amazon_land_in_their_category(
 ):
     _model_says(monkeypatch, **{**GOOD, "merchant": merchant, "category": "other"})
     assert _upload(client, _headers(client)).json()["category"] == category
+
+
+def test_arithmetic_checks_are_stored_in_shadow_mode(client, db_session, monkeypatch):
+    # GOOD's single line doesn't reach its total: filed as usual, issue recorded.
+    _model_says(monkeypatch, **GOOD)
+    r = _upload(client, _headers(client))
+    assert r.status_code == 201, r.text
+    assert r.json()["status"] == "extracted"
+    from app.services import scan_service
+
+    checks = scan_service.info(db_session.get(Receipt, r.json()["id"]))["checks"]
+    assert checks["ok"] is False
+    assert [i["code"] for i in checks["issues"]] == ["total_mismatch"]
+
+
+def test_arithmetic_checks_can_be_turned_off(client, db_session, monkeypatch):
+    from app.config.settings import get_settings
+    from app.services import scan_service
+
+    monkeypatch.setattr(get_settings(), "receipt_checks_enabled", False)
+    _model_says(monkeypatch, **GOOD)
+    r = _upload(client, _headers(client))
+    assert "checks" not in scan_service.info(db_session.get(Receipt, r.json()["id"]))

@@ -729,6 +729,15 @@ so it can be retried later. A receipt with the same store, total and day as
 an existing one is kept but returned with `possible_duplicate_of`, and the app
 offers to remove it.
 
+**Arithmetic checks, shadow mode** (`services/receipt_checks.py`). After a
+read, every line must satisfy quantity x unit price = line total, and all
+lines (items, fees, tip, minus discounts) plus tax must equal the printed
+total, each within 2 cents. Problems are logged and stored in
+`scan_info["checks"]` as `{ok, issues: [{code, lines, expected, found,
+message}]}`; nothing acts on them yet. Next steps are re-reading failed scans
+with `gemini_upgrade_model` and ordering the review queue by issues instead of
+the model's confidence. `settings.receipt_checks_enabled` turns the checks off.
+
 ## 14. Purchases without a receipt: Apple Pay taps
 
 An iPhone Shortcuts automation (trigger: Transaction, "When I tap a Wallet

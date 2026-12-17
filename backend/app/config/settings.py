@@ -59,6 +59,11 @@ class Settings(BaseSettings):
     ocr_total_threshold: float = 0.8
     ocr_merchant_threshold: float = 0.7
 
+    # Arithmetic checks on every scan (services/receipt_checks.py). Shadow mode:
+    # results are logged and stored in scan_info["checks"], nothing acts on them
+    # yet. Turn off to skip the checks entirely.
+    receipt_checks_enabled: bool = True
+
     # Security — dev placeholder, but Settings refuses to boot in production with it
     secret_key: str = "dev-secret-change-me-in-prod"
     algorithm: str = "HS256"

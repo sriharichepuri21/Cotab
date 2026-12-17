@@ -42,6 +42,7 @@ from app.services import (
     extraction_service,
     insight_service,
     notify,
+    receipt_checks,
     split_service,
     tabby_rules,
 )
@@ -246,6 +247,25 @@ class Outcome:
     duplicate_of: Optional[str] = None
 
 
+def _check(extraction, receipt_id: str) -> Optional[Dict[str, Any]]:
+    """Shadow-mode arithmetic checks: logged and stored, not acted on."""
+    if not get_settings().receipt_checks_enabled:
+        return None
+    try:
+        found = receipt_checks.issues(extraction)
+    except Exception:
+        logger.exception("Receipt checks failed (receipt=%s)", receipt_id)
+        return None
+    if found:
+        logger.info(
+            "Receipt checks: %d issue(s) (receipt=%s, codes=%s)",
+            len(found),
+            receipt_id,
+            ",".join(i["code"] for i in found),
+        )
+    return {"ok": not found, "issues": found}
+
+
 def read(
     db: Session,
     receipt_id: str,
@@ -301,6 +321,7 @@ def read(
         db.commit()
         return Outcome(receipt)
 
+    checks = _check(extraction, receipt_id)
     budgets_before = budget_service.evaluate_all(db, user_id)
     tap = capture_service.find_tap_match(
         db,
@@ -375,6 +396,7 @@ def read(
         matched_tap=tap is not None,
         possible_duplicate_of=duplicate_of,
         budget_alerts=crossed,
+        **({"checks": checks} if checks is not None else {}),
     )
     db.commit()
     db.refresh(target)
