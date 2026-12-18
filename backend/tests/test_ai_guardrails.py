@@ -503,3 +503,38 @@ def test_a_read_that_adds_up_gets_no_second_look(models, monkeypatch):
     fake = models(LINES_OK)
     gemini_service.extract_receipt_from_image(b"img", "image/jpeg")
     assert len(fake.calls) == 1
+
+
+def test_a_second_read_that_only_adds_up_by_changing_a_line_goes_to_review(
+    models, monkeypatch
+):
+    """ReceiptBench's "value tampering": the re-read invents a line so the sum
+    works. It is kept (it may be right) but the new line is flagged."""
+    from app.services import receipt_checks
+
+    monkeypatch.setattr(gemini_service.settings, "receipt_checks_reread", True)
+    tampered = {
+        **LINES_OFF,
+        "line_items": [
+            {"description": "Oat milk", "total_price": 4.29},
+            {"description": "Adjustment", "total_price": 21.86},
+        ],
+    }
+    models(LINES_OFF, tampered)
+    out = gemini_service.extract_receipt_from_image(b"img", "image/jpeg")
+    assert len(out.line_items) == 2
+    [issue] = receipt_checks.issues(out)
+    assert issue["code"] == "reread_changed_lines" and issue["lines"] == [1]
+
+
+def test_the_model_cannot_set_the_reread_changes_itself(models):
+    models({**LINES_OK, "_reread_changes": [0]})
+    out = gemini_service.extract_receipt_from_image(b"img", "image/jpeg")
+    assert out._reread_changes == []
+
+
+def test_the_prompt_forbids_lines_that_make_the_sum_work():
+    prompt = gemini_service.EXTRACTION_PROMPT
+    assert "never add a tax, fee, tip, discount or adjustment line" in prompt
+    assert '"total_printed": true' in prompt
+    assert "GST, HST, PST" in prompt

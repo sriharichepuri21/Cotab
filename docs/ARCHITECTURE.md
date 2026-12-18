@@ -738,7 +738,12 @@ message}]}`. The review queue lists receipts with issues first (most issues
 first), then the rest by confidence. With `settings.receipt_checks_reread` on
 (off by default until shadow data shows the failure rate), a scan that fails
 the checks gets `gemini_upgrade_model`'s second look, and the read with fewer
-issues is kept. `settings.receipt_checks_enabled` turns the checks off.
+issues is kept. Adding up isn't proof: a model can change a price or invent a
+line to make the sum work (ReceiptBench calls it value tampering), so when the
+second read replaces the first, the lines it changed become a
+`reread_changed_lines` issue and the receipt goes to review. A total the reader
+added up itself (`total_printed: false`) is not checked against its own sum.
+`settings.receipt_checks_enabled` turns the checks off.
 
 ## 14. Purchases without a receipt: Apple Pay taps
 
