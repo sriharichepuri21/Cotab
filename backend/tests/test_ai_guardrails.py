@@ -538,3 +538,9 @@ def test_the_prompt_forbids_lines_that_make_the_sum_work():
     assert "never add a tax, fee, tip, discount or adjustment line" in prompt
     assert '"total_printed": true' in prompt
     assert "GST, HST, PST" in prompt
+
+
+def test_the_prompt_reads_thousands_marks_as_thousands():
+    prompt = gemini_service.EXTRACTION_PROMPT
+    assert '"60.000" on a rupiah, dong or won receipt is\n  60000' in prompt
+    assert '"1.234,56" is 1234.56' in prompt

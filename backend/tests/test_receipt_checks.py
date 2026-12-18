@@ -98,3 +98,35 @@ def test_lines_a_second_read_changed_are_an_issue():
     r._reread_changes = [1]
     [issue] = issues(r)
     assert issue["code"] == "reread_changed_lines" and issue["lines"] == [1]
+
+
+# --- a thousands mark read as a decimal point ------------------------------------
+
+
+def _priced(currency, total, *prices):
+    r = _receipt(total, lines=[("Item", 1, p, p) for p in prices])
+    r.currency = currency
+    return r
+
+
+def test_a_rupiah_total_of_a_few_cents_is_flagged():
+    # "63.000" read as 63.00: the lines shrink too, so the sum still works.
+    [issue] = issues(_priced("IDR", 63.0, 25.0, 38.0))
+    assert issue["code"] == "amount_scale"
+    assert issues(_priced("IDR", 63000, 25000, 38000)) == []
+
+
+def test_three_decimals_in_a_two_decimal_currency_is_flagged():
+    assert [i["code"] for i in issues(_priced("IDR", 123.585, 123.585))] == [
+        "amount_scale"
+    ]
+    assert [i["code"] for i in issues(_priced("USD", 12.345, 12.345))] == [
+        "amount_scale"
+    ]
+    assert issues(_priced("KWD", 12.345, 12.345)) == []  # three is right here
+
+
+def test_ordinary_dollar_amounts_are_not_flagged():
+    assert issues(_priced("USD", 9.5, 9.5)) == []
+    assert issues(_priced("USD", 63.0, 25.0, 38.0)) == []
+    assert issues(_priced(None, 0.99, 0.99)) == []

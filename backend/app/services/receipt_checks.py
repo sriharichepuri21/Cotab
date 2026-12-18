@@ -15,6 +15,11 @@ total the reader added up itself (nothing printed to check it against).
 Adding up is not the same as being right: a model can change a price or
 invent a line to make the sum work. When a second read replaced the first, the
 lines it changed are an issue too, so a person checks them.
+
+A thousands mark read as a decimal point ("60.000" rupiah read as 60.00) adds
+up perfectly, since every amount shrinks alike. It shows in the amounts
+themselves: a rupiah, dong or won total under 1,000 (a few cents), or a price
+with three decimals in a currency that has two.
 """
 
 from __future__ import annotations
@@ -26,6 +31,22 @@ from typing import Any, Dict, List
 TOLERANCE_CENTS = 2
 
 _TAX_LINE = re.compile(r"\b(sales\s+)?tax(es)?\b", re.IGNORECASE)
+# Currencies whose smallest everyday price is in the thousands: a total under
+# 1,000 is a few US cents, so it is a thousands mark misread.
+SMALL_UNIT = {"IDR", "VND", "KRW", "COP", "CLP", "PYG", "LAK", "UZS", "IRR"}
+MIN_SMALL_UNIT_TOTAL = 1000
+# The only currencies printed with three decimals.
+THREE_DECIMALS = {"BHD", "KWD", "OMR", "JOD", "TND", "LYD", "IQD"}
+
+
+def _three_decimals(value: Any) -> bool:
+    try:
+        tenths_of_cents = float(value) * 1000
+    except (TypeError, ValueError):
+        return False
+    return abs(tenths_of_cents - round(tenths_of_cents)) < 1e-6 and (
+        round(tenths_of_cents) % 10 != 0
+    )
 
 
 def _cents(value: Any) -> int:
@@ -79,6 +100,14 @@ def issues(extraction) -> List[Dict[str, Any]]:
             }
         )
 
+    currency = str(getattr(extraction, "currency", None) or "").upper()
+    total = float(extraction.total or 0)
+    amounts = [extraction.total] + [line.total_price for line in lines]
+    if currency in SMALL_UNIT and 0 < total < MIN_SMALL_UNIT_TOTAL:
+        found.append(_scale(total, f"a {currency} total of {total:g} is a few cents"))
+    elif currency not in THREE_DECIMALS and any(_three_decimals(a) for a in amounts):
+        found.append(_scale(total, "an amount has three decimals"))
+
     printed = _cents(extraction.total)
     if not lines or printed <= 0 or not getattr(extraction, "total_printed", True):
         return found
@@ -108,6 +137,19 @@ def issues(extraction) -> List[Dict[str, Any]]:
             }
         )
     return found
+
+
+def _scale(total: float, why: str) -> Dict[str, Any]:
+    return {
+        "code": "amount_scale",
+        "lines": [],
+        "expected": None,
+        "found": total,
+        "message": (
+            f"{why}: a thousands mark (60.000) may have been read as a decimal "
+            "point; check the amounts against the photo"
+        ),
+    }
 
 
 def changed_lines(chosen, other) -> List[int]:

@@ -78,6 +78,10 @@ Rules:
   says otherwise: an address, phone number or tax name (GST, HST, PST) can show CAD, AUD and
   others.
 - numbers must be numbers (not strings); unknown values null; confidence 0..1.
+- Read amounts in the receipt's own number format and return the full value. Where a dot or
+  comma groups thousands, it is not a decimal point: "60.000" on a rupiah, dong or won receipt is
+  60000, "1.234,56" is 1234.56, "Rp 25.500" is 25500. Only BHD, KWD, OMR, JOD and TND have
+  three decimals.
 - line_items: one entry per printed line, in order, even when the same item repeats. Copy
   "description" exactly as printed, without the product number. Discount and coupon lines are
   their own entries with a negative total_price.
