@@ -748,6 +748,11 @@ line to make the sum work (ReceiptBench calls it value tampering), so when the
 second read replaces the first, the lines it changed become a
 `reread_changed_lines` issue and the receipt goes to review. A total the reader
 added up itself (`total_printed: false`) is not checked against its own sum.
+A thousands mark read as a decimal point ("60.000" rupiah as 60.00) still adds
+up, so it is an `amount_scale` issue of its own: a rupiah, dong or won total
+under 1,000, or any amount with three decimals outside BHD, KWD, OMR, JOD and
+TND. On the CORD eval it flags 9 of 16 such misreads (4 before) and no correct
+reads. The prompt also tells the reader to read thousands marks as printed.
 `settings.receipt_checks_enabled` turns the checks off.
 
 ## 14. Purchases without a receipt: Apple Pay taps
