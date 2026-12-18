@@ -20,6 +20,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import Receipt, ReceiptLineItem
+from app.services import text_search
 
 SORTABLE = {
     "date": Receipt.purchased_at,
@@ -38,26 +39,36 @@ def _is_postgres(db: Session) -> bool:
     return bool(bind is not None and bind.dialect.name == "postgresql")
 
 
-def _text_predicate(db: Session, q: str):
-    """Match `q` against merchant name OR any of the receipt's line items."""
+def _text_predicate(db: Session, q: str, fuzzy: bool = False):
+    """Match `q` against the store name OR any of the receipt's items.
+
+    Exact: the words as typed, contained in the text (and on Postgres, the
+    full-text match too, so "bananas" finds "KS BANANA"). Fuzzy, only when
+    exact finds nothing: spelled nearly the same (text_search)."""
     term = q.strip()
+    match = text_search.close_to if fuzzy else text_search.contains
+    merchant_hit = match(Receipt.merchant, term)
+    item_hit = or_(
+        match(ReceiptLineItem.description, term),
+        match(ReceiptLineItem.item_name, term),
+    )
     if _is_postgres(db):
-        merchant_hit = func.to_tsvector(
-            "english", func.coalesce(Receipt.merchant, "")
-        ).op("@@")(func.plainto_tsquery("english", term))
-        items = select(ReceiptLineItem.receipt_id).where(
-            ReceiptLineItem.receipt_id == Receipt.id,
+        words = func.plainto_tsquery("english", term)
+        merchant_hit = or_(
+            merchant_hit,
+            func.to_tsvector("english", func.coalesce(Receipt.merchant, "")).op("@@")(
+                words
+            ),
+        )
+        item_hit = or_(
+            item_hit,
             func.to_tsvector(
                 "english", func.coalesce(ReceiptLineItem.description, "")
-            ).op("@@")(func.plainto_tsquery("english", term)),
+            ).op("@@")(words),
         )
-    else:
-        like = f"%{term}%"
-        merchant_hit = Receipt.merchant.ilike(like)
-        items = select(ReceiptLineItem.receipt_id).where(
-            ReceiptLineItem.receipt_id == Receipt.id,
-            ReceiptLineItem.description.ilike(like),
-        )
+    items = select(ReceiptLineItem.receipt_id).where(
+        ReceiptLineItem.receipt_id == Receipt.id, item_hit
+    )
     return or_(merchant_hit, items.exists())
 
 
@@ -86,8 +97,6 @@ def build_query(
         Receipt.user_id == user_id, Receipt.deleted_at.is_(None)
     )
 
-    if q and q.strip():
-        query = query.filter(_text_predicate(db, q))
     if category:
         query = query.filter(Receipt.category == category.strip().lower())
     if merchant:
@@ -106,6 +115,10 @@ def build_query(
         query = query.filter(Receipt.total >= min_amount)
     if max_amount is not None:
         query = query.filter(Receipt.total <= max_amount)
+    if q and q.strip():
+        query = text_search.exact_else_close(
+            db, query, lambda fuzzy: _text_predicate(db, q, fuzzy)
+        )
 
     col = SORTABLE.get(sort, Receipt.purchased_at)
     # nullslast: receipts whose date failed to extract sort to the bottom rather

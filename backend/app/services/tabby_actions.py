@@ -19,7 +19,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from sqlalchemy import func, or_
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -32,7 +32,7 @@ from app.models import (
     SplitMember,
     User,
 )
-from app.services import split_service, tabby_agent
+from app.services import split_service, tabby_agent, text_search
 
 
 def _ok(data: Any) -> Dict[str, Any]:
@@ -97,10 +97,6 @@ def find_purchases(
         Receipt.deleted_at.is_(None),
         Receipt.status.in_(["extracted", "reviewed"]),
     )
-    if store:
-        query = query.filter(
-            func.lower(Receipt.merchant).like(f"%{store.strip().lower()}%")
-        )
     day = _parse_day(date)
     start = day or _parse_day(date_from)
     end = day or _parse_day(date_to)
@@ -119,21 +115,33 @@ def find_purchases(
             query = query.filter(Receipt.total.between(value - 0.5, value + 0.5))
         except (TypeError, ValueError):
             pass
-    term = (item or "").strip().lower()
-    if term:
-        matching = (
-            db.query(ReceiptLineItem.receipt_id)
-            .filter(
-                ReceiptLineItem.user_id == user_id,
-                ReceiptLineItem.deleted_at.is_(None),
-                or_(
-                    func.lower(ReceiptLineItem.description).like(f"%{term}%"),
-                    func.lower(ReceiptLineItem.item_name).like(f"%{term}%"),
-                ),
+    shop = (store or "").strip()
+    term = (item or "").strip()
+
+    def where(fuzzy: bool):
+        # As typed first; spelled nearly the same only if that finds nothing.
+        match = text_search.close_to if fuzzy else text_search.contains
+        parts = []
+        if shop:
+            parts.append(match(Receipt.merchant, shop))
+        if term:
+            matching = (
+                db.query(ReceiptLineItem.receipt_id)
+                .filter(
+                    ReceiptLineItem.user_id == user_id,
+                    ReceiptLineItem.deleted_at.is_(None),
+                    or_(
+                        match(ReceiptLineItem.description, term),
+                        match(ReceiptLineItem.item_name, term),
+                    ),
+                )
+                .distinct()
             )
-            .distinct()
-        )
-        query = query.filter(Receipt.id.in_(matching))
+            parts.append(Receipt.id.in_(matching))
+        return and_(*parts)
+
+    if shop or term:
+        query = text_search.exact_else_close(db, query, where)
     try:
         limit = max(1, min(int(limit), 20))
     except (TypeError, ValueError):
@@ -154,8 +162,8 @@ def find_purchases(
             shown = [
                 li
                 for li in lines
-                if term in (li.description or "").lower()
-                or term in (li.item_name or "").lower()
+                if text_search.is_close(term, li.description)
+                or text_search.is_close(term, li.item_name)
             ]
         else:
             shown = lines[:12]

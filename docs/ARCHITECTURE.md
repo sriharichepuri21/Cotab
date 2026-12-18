@@ -375,11 +375,24 @@ two matching items is still one row.
 
 **Dialect split.** On Postgres the text predicate is
 `to_tsvector('english', …) @@ plainto_tsquery('english', …)`, backed by GIN
-expression indexes created in migration `c31f8a4b7d92`. On SQLite it is `LIKE`.
+expression indexes created in migration `c31f8a4b7d92`, OR the text contained
+as typed (so "star" finds Starbucks, which full-text search alone missed). On
+SQLite it is the contained text only.
 Both branches are real: production is Postgres, but local dev and the whole test
 suite are SQLite, so a Postgres-only implementation would leave the search path
 untested and an unguarded migration would break `alembic upgrade head`
 everywhere but production.
+
+**Typos** (`services/text_search.py`). When the search as typed finds nothing,
+it runs again accepting text spelled nearly the same: pg_trgm's
+`strict_word_similarity` of 0.55 or more (migration `7d3e9a1c5b20` turns the
+extension on; SQLite gets a Python copy, `utils/trigrams.py`, registered at
+connect). So "starbuks", "trader joes", "wholefoods" and "wallmart" find their
+stores, and a search that already finds something returns what it did before.
+The threshold comes from real pg_trgm scores: the misspellings score 0.58 or
+more, the nearest wrong store ("costco" for Cost Plus) 0.50. Words under 4
+letters stay exact. Tabby's lookups (`find_purchases`, `find_receipts`,
+`list_receipts`, `line_items_search`) use the same rule.
 
 Expression indexes rather than a stored `tsvector` column: a materialized column
 needs triggers or a generated column to stay in sync, and the query computes
