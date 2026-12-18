@@ -157,13 +157,19 @@ class ReceiptScore:
         return not (self.total_right and self.lines_right)
 
 
+def _priced(lines: Any) -> List[Dict[str, Any]]:
+    """Lines that carry money. A $0 line (a free topping, "no ice") changes
+    nothing anyone pays, and labels often leave it out."""
+    return [li for li in lines or [] if abs(_money(li.get("total_price"))) >= 0.005]
+
+
 def score_receipt(
     receipt_id: str,
     expected: Dict[str, Any],
     got: Optional[Dict[str, Any]],
     checks_passed: Optional[bool] = None,
 ) -> ReceiptScore:
-    exp_lines = expected.get("line_items") or []
+    exp_lines = _priced(expected.get("line_items"))
     labelled = [f for f in FIELDS if expected.get(f) is not None]
     if got is None:
         return ReceiptScore(
@@ -172,7 +178,7 @@ def score_receipt(
             fields={f: False for f in labelled},
             expected_lines=len(exp_lines),
         )
-    got_lines = got.get("line_items") or []
+    got_lines = _priced(got.get("line_items"))
     return ReceiptScore(
         receipt_id,
         fields={f: field_matches(f, expected.get(f), got.get(f)) for f in labelled},

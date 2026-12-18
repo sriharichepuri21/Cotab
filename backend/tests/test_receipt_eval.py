@@ -210,3 +210,9 @@ def test_cord_label_keeps_priced_sub_items_and_skips_free_ones():
         ("Tea", 10000),
     ]
     assert out["total"] == 38000 and out["tax"] is None and out["verified"]
+
+
+def test_free_lines_are_not_counted():
+    got = {**LABEL, "line_items": LABEL["line_items"] + [line("No ice", 0)]}
+    s = rs.score_receipt("a", LABEL, got, checks_passed=True)
+    assert s.predicted_lines == 2 and not s.wrong

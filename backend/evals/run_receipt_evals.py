@@ -150,7 +150,7 @@ def report(run: Dict[str, Any], folders: List[Path]) -> str:
         key=lambda x: (not x.failed, x.matched_lines - x.expected_lines),
     )[:10]
     misses = "\n".join(
-        f"- `{x.receipt_id[:8]}` "
+        f"- `{x.receipt_id}` "
         + (
             "read failed"
             if x.failed
