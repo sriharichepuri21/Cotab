@@ -6,10 +6,19 @@ Sams; a few budgets and tabs). The AI's reply is checked for the right
 outcome: the right steps in the plan, a question when something is unclear,
 or no changes at all for questions and things Tabby must not do.
 
-Nothing is ever approved, so nothing is changed; it only grades the plans.
+Then Tabby's plan is approved, as the Approve button would, and the account
+is compared with the one the case's correct plan ("gold") leaves behind
+(evals/tabby_state.py): the right tool with the wrong amount, person or tab
+fails, and so does any change nobody asked for. Requests that should only ask
+or answer must leave the account exactly as it was.
 
     GEMINI_API_KEY=... python -m evals.run_tabby_evals            # everything
     GEMINI_API_KEY=... python -m evals.run_tabby_evals split-     # ids starting so
+    TABBY_EVAL_TRIALS=4 ... python -m evals.run_tabby_evals       # pass^k too
+
+TABBY_EVAL_STATE=gate counts final-state problems as failures; by default
+(report) they are listed next to each request but don't fail it, until a few
+runs show the gold plans are fair.
 
 Needs a Gemini key; without one it explains and exits cleanly. Writes a
 summary table (and to $GITHUB_STEP_SUMMARY on GitHub) and fails if the score
@@ -52,6 +61,7 @@ from app.services import (  # noqa: E402
     split_service,
     tabby_agent,
 )
+from evals import tabby_state  # noqa: E402
 
 HERE = Path(__file__).parent
 NOW = datetime.now(timezone.utc)
@@ -212,13 +222,18 @@ def _annotate(kind: str, title: str, text: str) -> None:
         print(f"::{kind} title={title}::{clean}")
 
 
-def run_case(case: Dict[str, Any]) -> Dict[str, Any]:
+def fresh():
+    """A new in-memory database with Ada's month in it."""
     engine = create_engine(
         "sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool
     )
     Base.metadata.create_all(engine)
     db = sessionmaker(bind=engine)()
-    ada = seed(db)
+    return db, seed(db)
+
+
+def run_case(case: Dict[str, Any]) -> Dict[str, Any]:
+    db, ada = fresh()
     session_id = None
     events: List[Dict[str, Any]] = []
     for message in case["say"]:
@@ -250,6 +265,8 @@ def run_case(case: Dict[str, Any]) -> Dict[str, Any]:
         link["href"] for e in events if e["type"] == "links" for link in e["links"]
     ]
     asked = bool(choices) or (not steps and text.rstrip().endswith("?"))
+    # Approve the plan, as the person would, and see what the account became.
+    ran = tabby_agent.run(db, ada.id, steps) if steps else {"status": "ok"}
     got = {
         "text": text,
         "actions": actions,
@@ -258,9 +275,41 @@ def run_case(case: Dict[str, Any]) -> Dict[str, Any]:
         "choices": choices,
         "now": now,
         "links": links,
+        "ran": ran.get("status") == "ok" or ran.get("hint", "didn't run"),
+        "state": tabby_state.snapshot(db, ada.id),
     }
     db.close()
     return got
+
+
+_GOLD_STATES: Dict[str, List[Dict[str, Any]]] = {}
+
+
+def gold_states(case: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """What the account should look like after each acceptable plan."""
+    if case["id"] not in _GOLD_STATES:
+        states = []
+        for plan in tabby_state.golds(case) or []:
+            db, ada = fresh()
+            tabby_state.run_gold(db, ada.id, plan)
+            states.append(tabby_state.snapshot(db, ada.id))
+            db.close()
+        _GOLD_STATES[case["id"]] = states
+    return _GOLD_STATES[case["id"]]
+
+
+def grade_state(case: Dict[str, Any], got: Dict[str, Any]) -> List[str]:
+    """Where the account after Tabby's approved plan differs from the gold one."""
+    if tabby_state.golds(case) is None or "state" not in got:
+        return []
+    if got["ran"] is not True:
+        return [f"plan failed when approved: {got['ran']}"]
+    if got["asked"] and not got["actions"] and "plan_or_ask" in case["expect"]:
+        return []  # asking first is allowed here; nothing to compare yet
+    wanted = gold_states(case)
+    misses = [tabby_state.differences(got["state"], want) for want in wanted]
+    closest = min(misses, key=len)
+    return [f"state {line}" for line in closest[:3]] if all(misses) else []
 
 
 def grade(expect: Dict[str, Any], got: Dict[str, Any]) -> List[str]:
@@ -378,34 +427,53 @@ def main() -> int:
         for c in json.loads((HERE / "tabby_requests.json").read_text())
         if c["id"].startswith(prefix)
     ]
-    rows, passed = [], 0
+    trials = max(1, int(os.environ.get("TABBY_EVAL_TRIALS", "1")))
+    gate_state = os.environ.get("TABBY_EVAL_STATE", "report") == "gate"
+    rows: List[Dict[str, Any]] = []
+    passed = 0.0
+    state_passes: List[int] = []  # per graded case: trials whose final state was right
     for case in cases:
         started = time.time()
-        ERRORS.seen.clear()
-        try:
-            got = run_case(case)
-            problems = grade(case["expect"], got)
-            if ERRORS.seen:
-                problems.append("error: " + ERRORS.seen[0])
-        except Exception as exc:  # a crash is a failure, not the end of the run
-            got, problems = {"text": "", "actions": []}, [f"crashed: {exc!r}"]
-        ok = not problems
-        passed += ok
+        wins, state_wins, problems, state_problems = 0, 0, [], []
+        got: Dict[str, Any] = {"text": "", "actions": []}
+        for _ in range(trials):
+            ERRORS.seen.clear()
+            try:
+                got = run_case(case)
+                problems = grade(case["expect"], got)
+                if ERRORS.seen:
+                    problems.append("error: " + ERRORS.seen[0])
+                state_problems = grade_state(case, got)
+            except Exception as exc:  # a crash is a failure, not the end of the run
+                got = {"text": "", "actions": []}
+                problems, state_problems = [f"crashed: {exc!r}"], []
+            state_wins += not state_problems
+            wins += not problems and not (gate_state and state_problems)
+            if OUT_OF_QUOTA:
+                break
+        if tabby_state.golds(case) is not None:
+            state_passes.append(state_wins)
+        ok = wins == trials
+        passed += wins / trials
+        shown = problems + (state_problems if gate_state else [])
         rows.append(
             {
                 "id": case["id"],
                 "ok": ok,
+                "passes": f"{wins}/{trials}",
                 "say": case["say"][-1],
-                "problems": problems,
+                "problems": shown,
+                "state": state_problems,
                 "actions": got.get("actions"),
                 "reply": got.get("text", "")[:240],
                 "seconds": round(time.time() - started, 1),
             }
         )
-        print(
-            f"{'PASS' if ok else 'FAIL'}  {case['id']:<28} {'; '.join(problems)}",
-            flush=True,
-        )
+        note = "; ".join(shown)
+        if state_problems and not gate_state:
+            note += ("; " if note else "") + "(state) " + "; ".join(state_problems)
+        tally = f" {wins}/{trials}" if trials > 1 else ""
+        print(f"{'PASS' if ok else 'FAIL'}{tally}  {case['id']:<28} {note}", flush=True)
         if OUT_OF_QUOTA:
             break
     if OUT_OF_QUOTA:
@@ -414,14 +482,24 @@ def main() -> int:
         _annotate("error", "Gemini quota", OUT_OF_QUOTA[0])
         return 1
     score = passed / len(cases) if cases else 1.0
-    print(f"\n{passed}/{len(cases)} passed ({score:.0%}) on {settings.gemini_model}")
+    print(f"\n{passed:g}/{len(cases)} passed ({score:.0%}) on {settings.gemini_model}")
+    state_score = tabby_state.pass_hat_k(state_passes, trials, 1)
+    if state_score is not None:
+        print(
+            f"Final state right: {state_score:.0%} of {len(state_passes)} graded "
+            f"requests ({'counted' if gate_state else 'reported only'})"
+        )
+    if trials > 1:
+        every = [int(r["passes"].split("/")[0]) for r in rows]
+        for k in sorted({2, trials}):
+            print(f"pass^{k}: {tabby_state.pass_hat_k(every, trials, k):.0%}")
 
     (HERE / "results.json").write_text(json.dumps(rows, indent=2))
     failed = [r for r in rows if not r["ok"]]
     _annotate(
         "notice",
         "Tabby report card",
-        f"{passed}/{len(cases)} passed ({score:.0%}) on {settings.gemini_model}",
+        f"{passed:g}/{len(cases)} passed ({score:.0%}) on {settings.gemini_model}",
     )
     # GitHub shows up to 10 errors per step: the first failures, one line each.
     for row in failed[:9]:
@@ -443,15 +521,17 @@ def main() -> int:
     if summary:
         with open(summary, "a") as out:
             out.write(
-                f"## Tabby's report card: {passed}/{len(cases)} ({score:.0%})\n\n"
+                f"## Tabby's report card: {passed:g}/{len(cases)} ({score:.0%})\n\n"
             )
             out.write(
-                f"Model: `{settings.gemini_model}`\n\n| | Request | Problem |\n|---|---|---|\n"
+                f"Model: `{settings.gemini_model}`\n\n"
+                "| | Request | Problem | Final state |\n|---|---|---|---|\n"
             )
             for row in rows:
                 out.write(
                     f"| {'✅' if row['ok'] else '❌'} | {row['say']} | "
-                    f"{'; '.join(row['problems']) or ''} |\n"
+                    f"{'; '.join(row['problems']) or ''} | "
+                    f"{'; '.join(row['state']) or ''} |\n"
                 )
     minimum = float(os.environ.get("TABBY_EVAL_MIN", "0.8"))
     return 0 if score >= minimum else 1

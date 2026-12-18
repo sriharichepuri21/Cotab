@@ -861,6 +861,16 @@ estimated cost at paid-tier list prices (thinking tokens count as output).
   and Confirm/Cancel for proposals.
 - **Limits.** 60 AI chat questions per hour per person; quick answers from the
   database don't count. The daily AI budget (section 16) is the cost cap.
+- **Report card** (`evals/run_tabby_evals.py`, the `report-card` CI job). Real
+  requests from `evals/tabby_requests.json` against a made-up account. Each
+  reply is checked for the right kind of plan. Then the plan is approved, and
+  the account is compared with the one the case's `gold` plan leaves behind
+  (`evals/tabby_state.py`: balances, tabs, receipts, budgets, rules, profile,
+  memory count). So the right tool with the wrong amount fails, and so does
+  any change nobody asked for. Questions and requests that should only ask
+  must leave the account as it was. `TABBY_EVAL_TRIALS=k` runs each request k
+  times and prints pass^k. Final-state problems are reported only, until
+  `TABBY_EVAL_STATE=gate` counts them.
 
 ## 18. Background scanning
 
