@@ -9,12 +9,18 @@ checks the numbers against each other instead. Two checks, no model calls:
 
 Anything off by more than TOLERANCE_CENTS becomes an issue. Issues name the
 lines involved so review can highlight them. Receipts with no line items (a
-card transaction screen, a tap) have nothing to add up and pass.
+card transaction screen, a tap) have nothing to add up and pass, and so does a
+total the reader added up itself (nothing printed to check it against).
+
+Adding up is not the same as being right: a model can change a price or
+invent a line to make the sum work. When a second read replaced the first, the
+lines it changed are an issue too, so a person checks them.
 """
 
 from __future__ import annotations
 
 import re
+from collections import Counter
 from typing import Any, Dict, List
 
 TOLERANCE_CENTS = 2
@@ -58,8 +64,23 @@ def issues(extraction) -> List[Dict[str, Any]]:
                 }
             )
 
+    changed = list(getattr(extraction, "_reread_changes", None) or [])
+    if changed:
+        found.append(
+            {
+                "code": "reread_changed_lines",
+                "lines": changed,
+                "expected": None,
+                "found": None,
+                "message": (
+                    f"a second read changed {len(changed)} line(s) so the receipt adds "
+                    "up; check them against the photo"
+                ),
+            }
+        )
+
     printed = _cents(extraction.total)
-    if not lines or printed <= 0:
+    if not lines or printed <= 0 or not getattr(extraction, "total_printed", True):
         return found
 
     lines_sum = sum(_cents(line.total_price) for line in lines)
@@ -87,3 +108,25 @@ def issues(extraction) -> List[Dict[str, Any]]:
             }
         )
     return found
+
+
+def changed_lines(chosen, other) -> List[int]:
+    """Lines of `chosen` whose price appears nowhere in `other` (within the
+    tolerance, each price used once): what a re-read added or changed."""
+    pool = Counter(_cents(line.total_price) for line in other.line_items or [])
+    changed = []
+    for index, line in enumerate(chosen.line_items or []):
+        cents = _cents(line.total_price)
+        match = next(
+            (
+                p
+                for p in sorted(pool, key=lambda p: abs(p - cents))
+                if pool[p] and abs(p - cents) <= TOLERANCE_CENTS
+            ),
+            None,
+        )
+        if match is None:
+            changed.append(index)
+        else:
+            pool[match] -= 1
+    return changed

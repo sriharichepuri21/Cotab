@@ -4,7 +4,7 @@ import re
 from typing import Optional
 
 from google.genai import types
-from pydantic import BaseModel, model_validator
+from pydantic import BaseModel, PrivateAttr, model_validator
 
 from app.config.settings import get_settings
 from app.services import ai_client, ai_usage, receipt_checks
@@ -41,9 +41,10 @@ Return ONLY a JSON object (no prose) with this exact schema:
   "merchant_raw": "merchant name exactly as printed",
   "date": "YYYY-MM-DD or null",
   "total": 0.00,
+  "total_printed": true,
   "subtotal": 0.00,
   "tax": 0.00,
-  "currency": "USD",
+  "currency": "ISO code, e.g. USD",
   "category": "one of: %s",
   "confidence": 0.0,
   "line_items": [
@@ -69,6 +70,13 @@ Rules:
   service fees, bag fees and the tip. Fees and the tip are their own line_items ("Delivery fee",
   "Service fee", "Tip"); discounts, promos and credits are their own entries with a negative
   total_price.
+- total_printed: false when the receipt shows no total and you added up the lines yourself.
+- Copy every price exactly as printed and list only lines that are printed. Never change a price,
+  and never add a tax, fee, tip, discount or adjustment line to make the lines match the total:
+  if they don't add up, return them as printed anyway.
+- currency: the currency printed on the receipt. A bare "$" is USD only when nothing else
+  says otherwise: an address, phone number or tax name (GST, HST, PST) can show CAD, AUD and
+  others.
 - numbers must be numbers (not strings); unknown values null; confidence 0..1.
 - line_items: one entry per printed line, in order, even when the same item repeats. Copy
   "description" exactly as printed, without the product number. Discount and coupon lines are
@@ -128,12 +136,18 @@ class ReceiptExtraction(BaseModel):
     merchant_raw: str = ""
     date: Optional[str] = None
     total: float = 0
+    # False when the receipt printed no total and the reader added up the lines,
+    # so the arithmetic check would only be checking the reader's own sum.
+    total_printed: bool = True
     subtotal: float = 0
     tax: float = 0
     currency: str = "USD"
     category: str = "other"
     confidence: float = 0
     line_items: list[LineItem] = []
+    # Lines a second read changed from the first, when the arithmetic checks
+    # chose between them. Set here, never by the model.
+    _reread_changes: list[int] = PrivateAttr(default_factory=list)
     # Which extractor produced this: "ocr" (Phase 2 rules) or "gemini" (LLM).
     extraction_method: str = "gemini"
     # The model's verdict on the image itself, checked before anything is saved.
@@ -269,4 +283,12 @@ def extract_receipt_from_image(image_bytes: bytes, mime: str) -> ReceiptExtracti
         )
         return (-issues, rank.get(read.readability, 0), read.confidence or 0)
 
-    return second if score(second) >= score(first) else first
+    chosen, other = (
+        (second, first) if score(second) >= score(first) else (first, second)
+    )
+    if settings.receipt_checks_reread and chosen is second:
+        # A read can be made to add up by changing a price or inventing a
+        # line (ReceiptBench's "value tampering"). Lines the reads disagree on
+        # go to review instead of being trusted because the sum now works.
+        chosen._reread_changes = receipt_checks.changed_lines(chosen, other)
+    return chosen
