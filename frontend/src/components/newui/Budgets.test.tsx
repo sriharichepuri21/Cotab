@@ -59,9 +59,7 @@ describe("budget pace", () => {
   });
 
   it("works without pace fields from an older server", () => {
-    data.budgets = [
-      groceries({ elapsed_share: undefined, projected: undefined, pace: undefined }),
-    ];
+    data.budgets = [groceries({ elapsed_share: undefined, projected: undefined, pace: undefined })];
     render(<Budgets back={vi.fn()} />);
     expect(screen.getByText("On pace")).toBeTruthy();
     expect(screen.queryByTestId("pace-mark")).toBeNull();

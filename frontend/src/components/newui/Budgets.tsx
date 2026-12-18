@@ -76,8 +76,7 @@ export function Budgets({ back }: { back: () => void }) {
   );
   const focused = budgets.find((b) => b.budget_id === selected) ?? budgets[0];
   const focusedState = focused ? standing(focused) : "ok";
-  const mood =
-    focusedState === "over" ? "over-budget" : focusedState === "ok" ? "cool" : "hmm";
+  const mood = focusedState === "over" ? "over-budget" : focusedState === "ok" ? "cool" : "hmm";
 
   return (
     <>
@@ -117,8 +116,8 @@ export function Budgets({ back }: { back: () => void }) {
                       : focusedState === "ahead"
                         ? `On course for ${scanMoney(focused.projected ?? focused.spent, undefined)}.`
                         : focusedState === "close"
-                        ? `${scanMoney(focused.remaining, undefined)} left.`
-                        : "Comfortably on pace."}
+                          ? `${scanMoney(focused.remaining, undefined)} left.`
+                          : "Comfortably on pace."}
               </h2>
               <p className="mt-3 text-[12px] leading-relaxed text-white/65">
                 {!focused
@@ -128,8 +127,8 @@ export function Budgets({ back }: { back: () => void }) {
                     : focusedState === "ahead"
                       ? `${scanMoney(focused.spent, undefined)} of ${scanMoney(focused.limit, undefined)} with ${daysLeft(focused)} days to go. Slow down to stay under.`
                       : focusedState === "close"
-                      ? `Past ${focused.threshold_reached ?? focused.thresholds[0]}% with ${daysLeft(focused)} days to go.`
-                      : `${scanMoney(focused.spent, undefined)} of ${scanMoney(focused.limit, undefined)} so far.`}
+                        ? `Past ${focused.threshold_reached ?? focused.thresholds[0]}% with ${daysLeft(focused)} days to go.`
+                        : `${scanMoney(focused.spent, undefined)} of ${scanMoney(focused.limit, undefined)} so far.`}
               </p>
             </div>
           </section>
