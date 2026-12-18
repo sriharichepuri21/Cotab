@@ -159,3 +159,60 @@ def test_the_runner_reads_scores_and_keeps_usage_out_of_the_app(tmp_path, monkey
     text = runner.report(run, folders)
     assert "2 labelled receipts" in text
     assert "| Receipts fully right (total and every line) | 100.0% |" in text
+
+
+def test_fields_a_label_lacks_go_unscored():
+    no_date = {k: v for k, v in LABEL.items() if k not in ("merchant", "date")}
+    got = {**LABEL, "merchant": "Somewhere else", "date": "1999-01-01"}
+    s = rs.score_receipt("a", no_date, got, checks_passed=True)
+    assert "merchant" not in s.fields and not s.wrong
+    summary = rs.summarize([s, rs.score_receipt("b", LABEL, None)])
+    assert summary["fields"]["merchant"] == 0  # only b has one, and failed
+    assert summary["fields"]["total"] == 0.5
+
+
+# --- the CORD public set ------------------------------------------------------
+
+
+def test_cord_amounts_use_a_dot_for_thousands():
+    from evals.fetch_cord import money
+
+    assert money("60.000") == 60000
+    assert money("1,500") == 1500
+    assert money("12,50") == 12.5
+    assert money("-60.000") == -60000
+    assert money(None) is None and money("") is None
+
+
+def test_cord_label_keeps_priced_sub_items_and_skips_free_ones():
+    from evals.fetch_cord import label
+
+    gt = {
+        "menu": [
+            {
+                "nm": "Jasmine MT",
+                "cnt": "1",
+                "price": "24,000",
+                "sub": [
+                    {"nm": "Coconut jelly", "price": "4,000"},
+                    {"nm": "Less ice", "price": "0"},
+                ],
+            },
+            {"nm": "Tea", "cnt": "2 x", "unitprice": "5.000"},
+        ],
+        "sub_total": {"subtotal_price": "38.000"},
+        "total": {"total_price": "38.000"},
+    }
+    out = label(gt)
+    assert [(li["description"], li["total_price"]) for li in out["line_items"]] == [
+        ("Jasmine MT", 24000),
+        ("Coconut jelly", 4000),
+        ("Tea", 10000),
+    ]
+    assert out["total"] == 38000 and out["tax"] is None and out["verified"]
+
+
+def test_free_lines_are_not_counted():
+    got = {**LABEL, "line_items": LABEL["line_items"] + [line("No ice", 0)]}
+    s = rs.score_receipt("a", LABEL, got, checks_passed=True)
+    assert s.predicted_lines == 2 and not s.wrong

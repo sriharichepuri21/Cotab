@@ -134,6 +134,7 @@ def pair_lines(
 class ReceiptScore:
     receipt_id: str
     failed: bool = False  # the reader refused or crashed
+    # Only fields the label has; a set without dates (say) isn't scored on them.
     fields: Dict[str, bool] = field(default_factory=dict)
     expected_lines: int = 0
     predicted_lines: int = 0
@@ -142,7 +143,7 @@ class ReceiptScore:
 
     @property
     def total_right(self) -> bool:
-        return not self.failed and self.fields.get("total", False)
+        return not self.failed and self.fields.get("total", True)
 
     @property
     def lines_right(self) -> bool:
@@ -156,19 +157,31 @@ class ReceiptScore:
         return not (self.total_right and self.lines_right)
 
 
+def _priced(lines: Any) -> List[Dict[str, Any]]:
+    """Lines that carry money. A $0 line (a free topping, "no ice") changes
+    nothing anyone pays, and labels often leave it out."""
+    return [li for li in lines or [] if abs(_money(li.get("total_price"))) >= 0.005]
+
+
 def score_receipt(
     receipt_id: str,
     expected: Dict[str, Any],
     got: Optional[Dict[str, Any]],
     checks_passed: Optional[bool] = None,
 ) -> ReceiptScore:
-    exp_lines = expected.get("line_items") or []
+    exp_lines = _priced(expected.get("line_items"))
+    labelled = [f for f in FIELDS if expected.get(f) is not None]
     if got is None:
-        return ReceiptScore(receipt_id, failed=True, expected_lines=len(exp_lines))
-    got_lines = got.get("line_items") or []
+        return ReceiptScore(
+            receipt_id,
+            failed=True,
+            fields={f: False for f in labelled},
+            expected_lines=len(exp_lines),
+        )
+    got_lines = _priced(got.get("line_items"))
     return ReceiptScore(
         receipt_id,
-        fields={f: field_matches(f, expected.get(f), got.get(f)) for f in FIELDS},
+        fields={f: field_matches(f, expected.get(f), got.get(f)) for f in labelled},
         expected_lines=len(exp_lines),
         predicted_lines=len(got_lines),
         matched_lines=len(pair_lines(exp_lines, got_lines)),
@@ -194,7 +207,10 @@ def summarize(scores: Sequence[ReceiptScore]) -> Dict[str, Any]:
         "receipts": len(scores),
         "failed_reads": len(scores) - len(read),
         "fields": {
-            f: _ratio(sum(s.fields.get(f, False) for s in read), len(scores))
+            f: _ratio(
+                sum(s.fields.get(f, False) for s in scores),
+                sum(f in s.fields for s in scores),
+            )
             for f in FIELDS
         },
         "line_precision": precision,
