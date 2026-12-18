@@ -192,7 +192,11 @@ def _budget_answer(db: Session, user_id: str) -> QuickAnswer:
         status = (
             "over"
             if s["over_budget"]
-            else ("close" if s["percent_used"] >= 80 else "on track")
+            else (
+                f"on course for {_money(s['projected'], 'USD')}"
+                if s["pace"] == "ahead"
+                else ("close" if s["percent_used"] >= 80 else "on track")
+            )
         )
         lines.append(
             f"{s['label'][:1].upper()}{s['label'][1:]}: "

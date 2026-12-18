@@ -186,11 +186,17 @@ def build(db: Session, user: User, now: Optional[datetime] = None) -> str:
     if states:
         lines.append("Budgets (current period):")
         for s in states[:10]:
-            flag = " OVER" if s["over_budget"] else ""
+            flag = {"over": " OVER", "ahead": " AHEAD OF PACE"}.get(s["pace"], "")
+            course = (
+                f", on course for {s['projected']:,.2f} by the end"
+                if s["projected"] is not None
+                else ""
+            )
             lines.append(
                 f"- {s['label']} ({s['period']}): spent {s['spent']:,.2f} of"
                 f" {s['limit']:,.2f}, {s['percent_used']}% used,"
-                f" {s['remaining']:,.2f} left, {s['period_start']} to {s['period_end']}{flag}"
+                f" {s['remaining']:,.2f} left, {s['period_start']} to {s['period_end']},"
+                f" {round(s['elapsed_share'] * 100)}% of the period gone{course}{flag}"
             )
     else:
         lines.append("Budgets: none set yet.")

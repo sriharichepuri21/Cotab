@@ -416,6 +416,16 @@ against a snapshot taken *before* the receipt landed and reports only budgets
 whose threshold band rose. Without that, every upload after the first overage
 re-alerts and people learn to ignore them. Defaults are 80/100/120%.
 
+**Pace compares spending with the time gone.** `budget_service.pace` adds
+`elapsed_share` (today counts), `expected_by_now` (the limit at an even pace)
+and `projected` (spent / elapsed share, a straight line). `pace` is `over`,
+`ahead` (projected past the limit) or `on_pace`. The projection waits until a
+quarter of the period has passed (`MIN_SHARE_TO_PROJECT`): one big shop on
+day 2 would otherwise "project" ten times the limit. The Budgets screen says
+"Ahead of pace" and "On course for $X" before the 80% alert, and marks
+today's even pace on each bar. Tabby's context and the quick budget answer
+use the same figures.
+
 `budget_service` is the single evaluator: the dashboard card, the `/budgets`
 page, the post-upload toast and the reminder digest all read from it. A budget
 that says 92% in one place and 78% in another is worse than no budget.

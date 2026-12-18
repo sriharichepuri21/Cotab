@@ -41,9 +41,11 @@ const EVERY: Record<BudgetPeriod, string> = {
 const budgetName = (b: BudgetState) =>
   b.level === "category" ? categoryLabel(b.label) : b.level === "total" ? b.label : b.label;
 
-/** Where a budget stands: over, close (past its first alert), or on pace. */
+/** Where a budget stands: over, ahead of pace (on course to go over), close
+ *  (past its first alert), or on pace. */
 function standing(b: BudgetState) {
   if (b.over_budget) return "over" as const;
+  if (b.pace === "ahead") return "ahead" as const;
   if (b.percent_used >= (b.thresholds[0] ?? 80)) return "close" as const;
   return "ok" as const;
 }
@@ -74,7 +76,8 @@ export function Budgets({ back }: { back: () => void }) {
   );
   const focused = budgets.find((b) => b.budget_id === selected) ?? budgets[0];
   const focusedState = focused ? standing(focused) : "ok";
-  const mood = focusedState === "over" ? "over-budget" : focusedState === "close" ? "hmm" : "cool";
+  const mood =
+    focusedState === "over" ? "over-budget" : focusedState === "ok" ? "cool" : "hmm";
 
   return (
     <>
@@ -111,7 +114,9 @@ export function Budgets({ back }: { back: () => void }) {
                     ? "No budgets yet."
                     : focusedState === "over"
                       ? `${scanMoney(-focused.remaining, undefined)} over limit.`
-                      : focusedState === "close"
+                      : focusedState === "ahead"
+                        ? `On course for ${scanMoney(focused.projected ?? focused.spent, undefined)}.`
+                        : focusedState === "close"
                         ? `${scanMoney(focused.remaining, undefined)} left.`
                         : "Comfortably on pace."}
               </h2>
@@ -120,7 +125,9 @@ export function Budgets({ back }: { back: () => void }) {
                   ? "Set one for everything, a category, a store or an item."
                   : focusedState === "over"
                     ? "Review what counted, or change the limit."
-                    : focusedState === "close"
+                    : focusedState === "ahead"
+                      ? `${scanMoney(focused.spent, undefined)} of ${scanMoney(focused.limit, undefined)} with ${daysLeft(focused)} days to go. Slow down to stay under.`
+                      : focusedState === "close"
                       ? `Past ${focused.threshold_reached ?? focused.thresholds[0]}% with ${daysLeft(focused)} days to go.`
                       : `${scanMoney(focused.spent, undefined)} of ${scanMoney(focused.limit, undefined)} so far.`}
               </p>
@@ -176,9 +183,11 @@ export function Budgets({ back }: { back: () => void }) {
                         >
                           {s === "over"
                             ? `Over ${scanMoney(-b.remaining, undefined)}`
-                            : s === "close"
-                              ? "Close"
-                              : "On pace"}
+                            : s === "ahead"
+                              ? "Ahead of pace"
+                              : s === "close"
+                                ? "Close"
+                                : "On pace"}
                         </span>
                       </div>
                       <div
@@ -187,12 +196,20 @@ export function Budgets({ back }: { back: () => void }) {
                         aria-valuenow={Math.round(b.percent_used)}
                         aria-valuemin={0}
                         aria-valuemax={100}
-                        className="ml-[38px] mt-1 h-1 overflow-hidden rounded-full bg-black/[0.07]"
+                        className="relative ml-[38px] mt-1 h-1 overflow-hidden rounded-full bg-black/[0.07]"
                       >
                         <div
                           className={`h-full rounded-full ${s === "ok" ? "budget-fill" : "glass-hot"}`}
                           style={{ width: `${Math.min(b.percent_used, 100)}%` }}
                         />
+                        {b.elapsed_share != null && b.elapsed_share < 1 && (
+                          <span
+                            data-testid="pace-mark"
+                            title="Even pace for today"
+                            className="absolute inset-y-0 w-[2px] bg-black/35"
+                            style={{ left: `${b.elapsed_share * 100}%` }}
+                          />
+                        )}
                       </div>
                     </button>
                     {on && (

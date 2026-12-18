@@ -131,8 +131,43 @@ def _label(budget: Budget) -> str:
     return budget.target or "(unnamed)"
 
 
-def evaluate(db: Session, user_id: str, budget: Budget) -> Dict[str, Any]:
-    start, end = period_bounds(budget.period or "monthly")
+# A straight line from a few days of spending swings wildly (one big shop on
+# day 2 "projects" ten times the limit), so the projection waits until a
+# quarter of the period has passed: a week of a month, two days of a week.
+MIN_SHARE_TO_PROJECT = 0.25
+
+
+def pace(
+    spent: float, limit: float, start: date, end: date, today: Optional[date] = None
+) -> Dict[str, Any]:
+    """How spending compares with the time gone: the share of the period
+    passed (today counts), what an even pace would have spent by now, and the
+    period's spend if it goes on like this.
+
+    pace is "over" (past the limit), "ahead" (on course to pass it) or
+    "on_pace"."""
+    today = today or datetime.now(timezone.utc).date()
+    days = max(1, (end - start).days)
+    share = min(days, max(1, (today - start).days + 1)) / days
+    projected = round(spent / share, 2) if share >= MIN_SHARE_TO_PROJECT else None
+    if limit > 0 and spent > limit:
+        status = "over"
+    elif limit > 0 and projected is not None and projected > limit:
+        status = "ahead"
+    else:
+        status = "on_pace"
+    return {
+        "elapsed_share": round(share, 3),
+        "expected_by_now": round(limit * share, 2),
+        "projected": projected,
+        "pace": status,
+    }
+
+
+def evaluate(
+    db: Session, user_id: str, budget: Budget, today: Optional[date] = None
+) -> Dict[str, Any]:
+    start, end = period_bounds(budget.period or "monthly", today)
     spent = spent_for(db, user_id, budget, start, end)
     limit = float(budget.amount or 0.0)
     pct = round((spent / limit * 100.0), 1) if limit > 0 else 0.0
@@ -153,6 +188,7 @@ def evaluate(db: Session, user_id: str, budget: Budget) -> Dict[str, Any]:
         "period_end": (end - timedelta(days=1)).isoformat(),
         "thresholds": thresholds,
         "threshold_reached": reached[-1] if reached else None,
+        **pace(spent, limit, start, end, today),
     }
 
 
