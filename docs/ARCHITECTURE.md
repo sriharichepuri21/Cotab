@@ -312,6 +312,11 @@ never three independently rounded `$3.33` shares.
   cents evenly; unassigned items fall back to the payer rather than disappearing.
 - Tax, tip, discounts and OCR rounding are reconciled pro-rata, evenly, or to
   the payer according to `tax_mode`; shares always equal the receipt total.
+- Charge lines (`utils/receipt_lines.is_charge`) are never items anyone had:
+  fees, tips, taxes by name (VAT, GST/HST/PST, PB1...), service charges
+  ("Service", "SVC CHG 6%"), and anything negative. They join the extra
+  above, and build no price history. A "promo" line with a price is a
+  product; one at or below zero is a discount.
 
 `split_item_assignments` persists the evidence behind suggestions. Exact
 normalized item descriptions at the same merchant produce an explicit confidence
