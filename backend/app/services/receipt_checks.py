@@ -67,7 +67,8 @@ def issues(extraction) -> List[Dict[str, Any]]:
     # Tax belongs in the tax field, but a reader sometimes also lists it as a
     # line. Count it once.
     if tax and any(
-        _TAX_LINE.search(line.description or "") and abs(_cents(line.total_price) - tax) <= TOLERANCE_CENTS
+        _TAX_LINE.search(line.description or "")
+        and abs(_cents(line.total_price) - tax) <= TOLERANCE_CENTS
         for line in lines
     ):
         tax = 0
