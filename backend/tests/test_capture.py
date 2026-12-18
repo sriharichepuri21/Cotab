@@ -354,3 +354,122 @@ def test_someone_elses_tap_is_never_matched(client, db_session, monkeypatch):
     mine = _account(client)
     r = _scan(client, mine, monkeypatch, merchant="Safeway", total=41.20)
     assert r.json()["matched_tap"] is False
+
+
+# --- scored matching (shadow mode) ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "raw, store",
+    [
+        ("SQ *BLUE BOTTLE", "BLUE BOTTLE"),
+        ("TST* Joe's Diner", "Joe's Diner"),
+        ("PAYPAL *NETFLIX", "NETFLIX"),
+        ("AMZN Mktp US*2K3LT0", "AMZN Mktp US"),
+        ("Safeway", "Safeway"),
+        ("7-Eleven", "7-Eleven"),
+    ],
+)
+def test_statement_names_lose_processor_tags_and_order_codes(raw, store):
+    assert capture_service.statement_name(raw) == store
+
+
+def _scored(monkeypatch, on):
+    from app.config.settings import get_settings
+
+    monkeypatch.setattr(get_settings(), "tap_match_scored", on)
+
+
+def _info(db_session, receipt_id):
+    from app.services import scan_service
+
+    return scan_service.info(db_session.get(Receipt, receipt_id))
+
+
+def test_off_a_tipped_tap_is_only_recorded(client, db_session, monkeypatch):
+    _scored(monkeypatch, False)
+    h = _account(client)
+    tap = _tap(
+        client, _key(client, h)["key"], merchant="SQ *BLUE BOTTLE", amount="$12.00"
+    )
+    r = _scan(client, h, monkeypatch, merchant="Blue Bottle Coffee", total=10.00)
+    assert r.json()["matched_tap"] is False
+    shadow = _info(db_session, r.json()["id"])["tap_match"]
+    assert shadow == {
+        "exact": None,
+        "scored": tap.json()["receipt_id"],
+        "reason": "tip of 2.00 (20%)",
+    }
+
+
+def test_on_a_tipped_tap_is_filled_in(client, db_session, monkeypatch):
+    _scored(monkeypatch, True)
+    h = _account(client)
+    tap = _tap(
+        client, _key(client, h)["key"], merchant="SQ *BLUE BOTTLE", amount="$12.00"
+    )
+    r = _scan(client, h, monkeypatch, merchant="Blue Bottle Coffee", total=10.00)
+    assert r.json()["matched_tap"] is True
+    assert r.json()["id"] == tap.json()["receipt_id"]
+
+
+def test_on_a_few_cents_of_settling_still_match(client, monkeypatch):
+    _scored(monkeypatch, True)
+    h = _account(client)
+    _tap(client, _key(client, h)["key"], merchant="Safeway", amount="$41.23")
+    r = _scan(client, h, monkeypatch, merchant="Safeway", total=41.20)
+    assert r.json()["matched_tap"] is True
+
+
+def test_on_no_tip_at_a_grocery_store(client, monkeypatch):
+    _scored(monkeypatch, True)
+    h = _account(client)
+    _tap(client, _key(client, h)["key"], merchant="Safeway", amount="$48.00")
+    r = _scan(client, h, monkeypatch, merchant="Safeway", total=40.00)
+    assert r.json()["matched_tap"] is False
+
+
+def test_on_two_taps_that_fit_equally_match_neither(client, db_session, monkeypatch):
+    _scored(monkeypatch, True)
+    h = _account(client)
+    key = _key(client, h)["key"]
+    _tap(client, key, merchant="Blue Bottle", amount="$12.00")
+    _tap(client, key, merchant="Blue Bottle", amount="$11.50")
+    receipt, why = capture_service.scored_tap_match(
+        db_session,
+        db_session.query(Receipt).first().user_id,
+        "Blue Bottle",
+        10.00,
+        None,
+    )
+    assert receipt is None and why == "two taps fit equally"
+
+
+def test_on_the_exact_tap_wins_over_a_tipped_one(client, db_session, monkeypatch):
+    _scored(monkeypatch, True)
+    h = _account(client)
+    key = _key(client, h)["key"]
+    _tap(client, key, merchant="Blue Bottle", amount="$12.00")
+    exact = _tap(client, key, merchant="Blue Bottle", amount="$10.00").json()
+    r = _scan(client, h, monkeypatch, merchant="Blue Bottle", total=10.00)
+    assert r.json()["id"] == exact["receipt_id"]
+    assert "tap_match" not in _info(db_session, exact["receipt_id"])
+
+
+def test_on_an_old_or_someone_elses_tap_still_never_matches(
+    client, db_session, monkeypatch
+):
+    _scored(monkeypatch, True)
+    _tap(
+        client,
+        _key(client, _account(client))["key"],
+        merchant="Safeway",
+        amount="$41.20",
+    )
+    mine = _account(client)
+    old = _tap(client, _key(client, mine)["key"], merchant="Safeway", amount="$41.20")
+    row = db_session.get(Receipt, old.json()["receipt_id"])
+    row.purchased_at = datetime.now(timezone.utc) - timedelta(days=5)
+    db_session.commit()
+    r = _scan(client, mine, monkeypatch, merchant="Safeway", total=41.20)
+    assert r.json()["matched_tap"] is False

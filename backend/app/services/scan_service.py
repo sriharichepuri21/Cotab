@@ -323,13 +323,14 @@ def read(
 
     checks = _check(extraction, receipt_id)
     budgets_before = budget_service.evaluate_all(db, user_id)
-    tap = capture_service.find_tap_match(
+    tap_match = capture_service.match_tap(
         db,
         user_id,
         extraction.merchant or extraction.merchant_raw,
         extraction.total,
         printed_date(extraction.date),
     )
+    tap = tap_match.receipt
     allow_copy = info(receipt).get("allow_duplicate") or keep_if_refused
     when = printed_date(extraction.date) or receipt.purchased_at
     copy_of = (
@@ -397,6 +398,7 @@ def read(
         possible_duplicate_of=duplicate_of,
         budget_alerts=crossed,
         **({"checks": checks} if checks is not None else {}),
+        **({"tap_match": tap_match.shadow} if tap_match.shadow else {}),
     )
     db.commit()
     db.refresh(target)

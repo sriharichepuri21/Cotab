@@ -10,16 +10,21 @@ same purchase in with its items instead of adding a second one.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 import secrets
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.config.settings import get_settings
 from app.models import CaptureKey, Receipt
+
+logger = logging.getLogger(__name__)
 
 KEY_PREFIX = "ctb_"
 MAX_KEYS = 5
@@ -461,3 +466,130 @@ def find_scanned_match(
         .all()
     )
     return _same_order(candidates, merchant, when)
+
+
+# --- scored matching (shadow mode) ---------------------------------------------------
+#
+# The exact match above misses a tap whenever the card charge and the printed
+# total differ: a tip added after the receipt printed, a pending amount that
+# settled a few cents off, a fee. The scored match lets those through under
+# rules a person can read, and refuses to guess when two taps fit equally.
+# Until settings.tap_match_scored is on it only records where it would differ.
+
+TIP_CATEGORIES = ("dining", "drinks", "bars")  # where a tip comes after the receipt
+MAX_TIP = 0.35  # a charge up to 35% over a restaurant receipt can be its tip
+CLOSE_DOLLARS = 0.50  # rounding, settling, small fees: 50 cents or 1%
+CLOSE_SHARE = 0.01
+
+# "SQ *BLUE BOTTLE", "TST* Joe's", "PAYPAL *NETFLIX": the payment processor's
+# tag in front of the store. "AMZN Mktp US*2K3LT0": an order code after it.
+_PROCESSOR_TAG = re.compile(r"^\s*[a-z]{2,7}\s?\*\s*(?=[a-z0-9])", re.I)
+_ORDER_CODE = re.compile(r"\s*\*\s*[a-z0-9]*\d[a-z0-9]*\s*$", re.I)
+
+
+def statement_name(raw: str) -> str:
+    """The store in a card-statement name: processor tag and order code gone."""
+    return _ORDER_CODE.sub("", _PROCESSOR_TAG.sub("", raw or "")).strip()
+
+
+def _close(total: float) -> float:
+    return max(CLOSE_DOLLARS, CLOSE_SHARE * total)
+
+
+def _amount_fit(
+    tap_total: float, total: float, category: Optional[str]
+) -> Optional[Tuple[int, str]]:
+    """(rank, reason): 0 same amount, 1 a few cents apart, 2 a tip. None: no fit."""
+    gap = round(float(tap_total or 0) - total, 2)
+    if abs(gap) < 0.005:
+        return 0, "same amount"
+    if abs(gap) <= _close(total):
+        return 1, f"{gap:+.2f} apart"
+    if (category or "") in TIP_CATEGORIES and 0 < gap <= MAX_TIP * total:
+        return 2, f"tip of {gap:.2f} ({gap / total:.0%})"
+    return None
+
+
+def scored_tap_match(
+    db: Session,
+    user_id: str,
+    merchant: str,
+    total: float,
+    when: Optional[datetime],
+) -> Tuple[Optional[Receipt], str]:
+    """The tap this receipt most likely paid for, and why; (None, why not)."""
+    if not total or total <= 0:
+        return None, "no total"
+    low = total - _close(total) - 0.01
+    high = total * (1 + MAX_TIP) + 0.01
+    pool = (
+        db.query(Receipt)
+        .filter(
+            Receipt.user_id == user_id,
+            Receipt.source == "tap",
+            Receipt.deleted_at.is_(None),
+            (Receipt.image_key.is_(None)) | (Receipt.image_key == ""),
+            Receipt.total >= low,
+            Receipt.total <= high,
+        )
+        .all()
+    )
+    anchor = when or datetime.now(timezone.utc)
+    if anchor.tzinfo is None:
+        anchor = anchor.replace(tzinfo=timezone.utc)
+    store = statement_name(merchant)
+    ranked = []
+    for tap in pool:
+        at = tap.purchased_at
+        if at is None:
+            continue
+        if at.tzinfo is None:
+            at = at.replace(tzinfo=timezone.utc)
+        apart = abs(at - anchor)
+        if apart > MATCH_WINDOW or not same_store(statement_name(tap.merchant), store):
+            continue
+        fit = _amount_fit(tap.total, total, tap.category)
+        if fit:
+            ranked.append(((fit[0], abs(float(tap.total) - total), apart), tap, fit[1]))
+    if not ranked:
+        return None, "no tap fits"
+    ranked.sort(key=lambda r: r[0])
+    best = ranked[0]
+    if len(ranked) > 1 and best[0][0] > 0 and ranked[1][0][0] == best[0][0]:
+        return None, "two taps fit equally"
+    return best[1], best[2]
+
+
+@dataclass
+class TapMatch:
+    receipt: Optional[Receipt]
+    # Set when the scored match would pick differently from the exact one.
+    shadow: Optional[Dict[str, Any]] = None
+
+
+def match_tap(
+    db: Session,
+    user_id: str,
+    merchant: str,
+    total: float,
+    when: Optional[datetime],
+) -> TapMatch:
+    """The tap a new receipt fills in. The exact match decides unless
+    settings.tap_match_scored is on; either way a disagreement is recorded."""
+    exact = find_tap_match(db, user_id, merchant, total, when)
+    try:
+        scored, reason = scored_tap_match(db, user_id, merchant, total, when)
+    except Exception:
+        logger.exception("Scored tap match failed (user=%s)", user_id)
+        return TapMatch(exact)
+    shadow = None
+    if (scored and scored.id) != (exact and exact.id):
+        shadow = {
+            "exact": exact.id if exact else None,
+            "scored": scored.id if scored else None,
+            "reason": reason,
+        }
+        logger.info(
+            "Tap match: scored differs from exact (user=%s, %s)", user_id, shadow
+        )
+    return TapMatch(scored if get_settings().tap_match_scored else exact, shadow)

@@ -174,9 +174,9 @@ def _save(
     is one. Returns (receipt, what it joined: "tap", "scan" or None)."""
     when = scan_service.printed_date(extraction.date)
 
-    tap = capture_service.find_tap_match(
+    tap = capture_service.match_tap(
         db, user.id, extraction.merchant, extraction.total, when
-    )
+    ).receipt
     scanned = tap is None and capture_service.find_scanned_match(
         db, user.id, extraction.merchant, extraction.total, when
     )

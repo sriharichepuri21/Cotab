@@ -764,6 +764,16 @@ with `Authorization: Bearer ctb_…` and a JSON body of `merchant` and `amount`.
   the cent), a store name that matches, and a date within 2 days of an
   unmatched tap, the upload fills that tap in (items, photo) instead of
   creating a second purchase, and returns `matched_tap: true`.
+- **Scored matching** (`capture_service.match_tap`, shadow mode). The exact
+  cent misses a tap whenever the charge and the printed total differ. The
+  scored match keeps the same store and 2-day rules, and the store names
+  first lose card-statement noise (`SQ *`, `TST*`, `PAYPAL *`, a trailing
+  `*2K3LT0`). It then accepts, in this order: the same amount; up to 50 cents
+  or 1% apart (settling, rounding); a charge up to 35% over the receipt at a
+  dining, drinks or bars tap (the tip). Two taps that fit equally well, other
+  than exactly, match neither. Until `TAP_MATCH_SCORED=true` the exact match
+  decides, and a scan where the scored match would pick differently stores
+  `scan_info["tap_match"] = {exact, scored, reason}`. Emails only log it.
 - **Paging**: `GET /receipts/` returns `X-Total-Count`; the Tab loads 50 at a
   time so every receipt stays reachable however many there are.
 
