@@ -444,3 +444,62 @@ def test_the_operator_hears_when_spend_nears_and_hits_the_cap(
         "ai_budget_near",
         "ai_budget_reached",
     ]
+
+
+# --- arithmetic checks drive the second look ---------------------------------
+
+LINES_OFF = {
+    **READ,
+    "readability": "good",
+    "total": 26.15,
+    "line_items": [{"description": "Oat milk", "total_price": 4.29}],
+}
+LINES_OK = {
+    **LINES_OFF,
+    "line_items": [{"description": "Oat milk", "total_price": 26.15}],
+}
+
+
+def test_a_sure_read_that_doesnt_add_up_is_left_alone_until_rereads_are_on(models):
+    fake = models(LINES_OFF, LINES_OK)
+    out = gemini_service.extract_receipt_from_image(b"img", "image/jpeg")
+    assert len(fake.calls) == 1
+    assert out.line_items[0].total_price == 4.29
+
+
+def test_a_read_that_doesnt_add_up_gets_a_second_look(models, monkeypatch):
+    monkeypatch.setattr(gemini_service.settings, "receipt_checks_reread", True)
+    fake = models(LINES_OFF, {**LINES_OK, "confidence": 0.7})
+    out = gemini_service.extract_receipt_from_image(b"img", "image/jpeg")
+    assert [c[0] for c in fake.calls] == ["gemini-3.5-flash-lite", "gemini-3.8-flash"]
+    # Less sure of itself, but its numbers add up: it wins.
+    assert out.line_items[0].total_price == 26.15
+
+
+def test_a_second_look_that_still_doesnt_add_up_wins_only_when_surer(
+    models, monkeypatch
+):
+    monkeypatch.setattr(gemini_service.settings, "receipt_checks_reread", True)
+    worse = {
+        **LINES_OFF,
+        "confidence": 0.5,
+        "line_items": [
+            {"description": "Oat milk", "total_price": 1.00},
+            {
+                "description": "Bread",
+                "quantity": 2,
+                "unit_price": 3.0,
+                "total_price": 9.0,
+            },
+        ],
+    }
+    models(LINES_OFF, worse)
+    out = gemini_service.extract_receipt_from_image(b"img", "image/jpeg")
+    assert out.line_items[0].total_price == 4.29
+
+
+def test_a_read_that_adds_up_gets_no_second_look(models, monkeypatch):
+    monkeypatch.setattr(gemini_service.settings, "receipt_checks_reread", True)
+    fake = models(LINES_OK)
+    gemini_service.extract_receipt_from_image(b"img", "image/jpeg")
+    assert len(fake.calls) == 1
