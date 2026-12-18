@@ -67,6 +67,11 @@ class Settings(BaseSettings):
     # the read with fewer issues is kept. Off until shadow mode shows how often
     # real scans fail (each re-read is one more paid model call).
     receipt_checks_reread: bool = False
+    # Match a new receipt to its Apple Pay tap by store, date and a scored
+    # amount (tips at restaurants, a few cents of settling) instead of the
+    # exact cent. Off: the exact match decides and the scored one is only
+    # recorded in scan_info["tap_match"] where it would differ.
+    tap_match_scored: bool = False
 
     # Security — dev placeholder, but Settings refuses to boot in production with it
     secret_key: str = "dev-secret-change-me-in-prod"
