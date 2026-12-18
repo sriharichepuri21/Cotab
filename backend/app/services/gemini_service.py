@@ -7,7 +7,7 @@ from google.genai import types
 from pydantic import BaseModel, model_validator
 
 from app.config.settings import get_settings
-from app.services import ai_client, ai_usage
+from app.services import ai_client, ai_usage, receipt_checks
 from app.services.categories import CANONICAL_CATEGORIES
 
 settings = get_settings()
@@ -195,7 +195,9 @@ def needs_second_look(first: ReceiptExtraction) -> bool:
     problem = (first.problem or "").strip().lower()
     if not first.is_receipt or problem in _UNFIXABLE:
         return False
-    return first.readability != "good" or (first.confidence or 0) < 0.6
+    if first.readability != "good" or (first.confidence or 0) < 0.6:
+        return True
+    return settings.receipt_checks_reread and bool(receipt_checks.issues(first))
 
 
 def extract_receipt_from_text(text: str) -> ReceiptExtraction:
@@ -254,15 +256,17 @@ def extract_receipt_from_image(image_bytes: bytes, mime: str) -> ReceiptExtracti
     except Exception:
         logger.exception("Second read with %s failed; keeping the first", upgrade)
         return first
-    # Keep whichever read is more sure of itself. A second read that calls
-    # the receipt "not a receipt" doesn't overrule a first one that read it.
+    # Keep the read whose numbers add up, then whichever is more sure of
+    # itself. A second read that calls the receipt "not a receipt" doesn't
+    # overrule a first one that read it.
+    if not second.is_receipt:
+        return first
     rank = {"good": 2, "partial": 1, "unreadable": 0}
-    if second.is_receipt and (
-        rank.get(second.readability, 0),
-        second.confidence or 0,
-    ) >= (
-        rank.get(first.readability, 0),
-        first.confidence or 0,
-    ):
-        return second
-    return first
+
+    def score(read: ReceiptExtraction) -> tuple:
+        issues = (
+            len(receipt_checks.issues(read)) if settings.receipt_checks_reread else 0
+        )
+        return (-issues, rank.get(read.readability, 0), read.confidence or 0)
+
+    return second if score(second) >= score(first) else first

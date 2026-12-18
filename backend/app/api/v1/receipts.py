@@ -476,8 +476,11 @@ def facets(db: Session = Depends(get_db), user: User = Depends(get_current_user)
 
 @router.get("/review-queue", response_model=List[ReceiptOut])
 def review_queue(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    """Human-in-the-loop queue: extracted-but-not-yet-reviewed receipts."""
-    return (
+    """Human-in-the-loop queue: extracted-but-not-yet-reviewed receipts.
+
+    Receipts whose numbers don't add up come first (most issues first), then
+    the rest by the reader's confidence, least sure first."""
+    rows = (
         db.query(Receipt)
         .filter(
             Receipt.user_id == user.id,
@@ -487,6 +490,12 @@ def review_queue(db: Session = Depends(get_db), user: User = Depends(get_current
         .order_by(Receipt.confidence.asc())
         .all()
     )
+
+    def issue_count(receipt: Receipt) -> int:
+        checks = scan_service.info(receipt).get("checks") or {}
+        return len(checks.get("issues") or [])
+
+    return sorted(rows, key=lambda r: -issue_count(r))
 
 
 @router.get("/{receipt_id}", response_model=ReceiptOut)

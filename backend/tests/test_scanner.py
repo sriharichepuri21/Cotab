@@ -396,3 +396,29 @@ def test_arithmetic_checks_can_be_turned_off(client, db_session, monkeypatch):
     _model_says(monkeypatch, **GOOD)
     r = _upload(client, _headers(client))
     assert "checks" not in scan_service.info(db_session.get(Receipt, r.json()["id"]))
+
+
+def test_review_queue_puts_receipts_that_dont_add_up_first(
+    client, db_session, monkeypatch
+):
+    import json
+
+    _model_says(monkeypatch, **GOOD)
+    h = _headers(client)
+    off = _upload(client, h).json()["id"]
+    # Same store and total on another day, so it isn't refused as a copy.
+    db_session.get(Receipt, off).purchased_at = datetime(
+        2026, 9, 1, tzinfo=timezone.utc
+    )
+    db_session.commit()
+    fine = _upload(client, h).json()["id"]
+    # The receipt that adds up is the less sure one: confidence alone would
+    # put it first.
+    rows = {r.id: r for r in db_session.query(Receipt)}
+    rows[off].confidence = 0.95
+    rows[fine].confidence = 0.40
+    rows[fine].scan_info = json.dumps({"checks": {"ok": True, "issues": []}})
+    db_session.commit()
+
+    queue = client.get("/api/v1/receipts/review-queue", headers=h).json()
+    assert [r["id"] for r in queue] == [off, fine]

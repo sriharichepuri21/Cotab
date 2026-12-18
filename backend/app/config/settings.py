@@ -63,6 +63,10 @@ class Settings(BaseSettings):
     # results are logged and stored in scan_info["checks"], nothing acts on them
     # yet. Turn off to skip the checks entirely.
     receipt_checks_enabled: bool = True
+    # A scan that fails the checks gets the stronger model's second look, and
+    # the read with fewer issues is kept. Off until shadow mode shows how often
+    # real scans fail (each re-read is one more paid model call).
+    receipt_checks_reread: bool = False
 
     # Security — dev placeholder, but Settings refuses to boot in production with it
     secret_key: str = "dev-secret-change-me-in-prod"

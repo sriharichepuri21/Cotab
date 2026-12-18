@@ -734,9 +734,11 @@ read, every line must satisfy quantity x unit price = line total, and all
 lines (items, fees, tip, minus discounts) plus tax must equal the printed
 total, each within 2 cents. Problems are logged and stored in
 `scan_info["checks"]` as `{ok, issues: [{code, lines, expected, found,
-message}]}`; nothing acts on them yet. Next steps are re-reading failed scans
-with `gemini_upgrade_model` and ordering the review queue by issues instead of
-the model's confidence. `settings.receipt_checks_enabled` turns the checks off.
+message}]}`. The review queue lists receipts with issues first (most issues
+first), then the rest by confidence. With `settings.receipt_checks_reread` on
+(off by default until shadow data shows the failure rate), a scan that fails
+the checks gets `gemini_upgrade_model`'s second look, and the read with fewer
+issues is kept. `settings.receipt_checks_enabled` turns the checks off.
 
 ## 14. Purchases without a receipt: Apple Pay taps
 
