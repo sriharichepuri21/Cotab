@@ -407,3 +407,43 @@ def test_cannot_touch_another_users_budget(client):
     assert client.get("/api/v1/budgets/", headers=h2).json() == []
     assert client.delete(f"/api/v1/budgets/{bid}", headers=h2).status_code == 404
     assert len(client.get("/api/v1/budgets/", headers=h1).json()) == 1
+
+
+# --- pace: spending against the time gone -------------------------------------------
+
+DEC = (date(2026, 12, 1), date(2027, 1, 1))  # 31 days
+
+
+def test_pace_projects_the_month_once_a_quarter_has_passed():
+    p = B.pace(310, 400, *DEC, today=date(2026, 12, 10))  # 10 of 31 days
+    assert p["elapsed_share"] == round(10 / 31, 3)
+    assert p["expected_by_now"] == pytest.approx(129.03, abs=0.01)
+    assert p["projected"] == pytest.approx(961.0)
+    assert p["pace"] == "ahead"
+
+
+def test_pace_waits_before_projecting_a_big_early_shop():
+    # $150 on Dec 2 would "project" $2,325; it's too early to say.
+    p = B.pace(150, 400, *DEC, today=date(2026, 12, 2))
+    assert p["projected"] is None and p["pace"] == "on_pace"
+
+
+def test_pace_on_course_and_over():
+    assert B.pace(200, 400, *DEC, today=date(2026, 12, 20))["pace"] == "on_pace"
+    assert B.pace(401, 400, *DEC, today=date(2026, 12, 20))["pace"] == "over"
+    last = B.pace(390, 400, *DEC, today=date(2026, 12, 31))
+    assert last["elapsed_share"] == 1 and last["projected"] == 390
+
+
+def test_pace_for_a_week_and_with_no_limit():
+    week = (date(2026, 12, 14), date(2026, 12, 21))
+    p = B.pace(40, 60, *week, today=date(2026, 12, 15))  # Tuesday: 2 of 7 days
+    assert p["projected"] == pytest.approx(140.0) and p["pace"] == "ahead"
+    assert B.pace(40, 0, *week, today=date(2026, 12, 18))["pace"] == "on_pace"
+
+
+def test_evaluate_reports_pace(db_session, user):
+    b = _budget(db_session, user.id, "total", "", 100)
+    _mk(db_session, user.id, "Store", 30.0, days_ago=0)
+    state = B.evaluate(db_session, user.id, b)
+    assert {"elapsed_share", "expected_by_now", "projected", "pace"} <= set(state)

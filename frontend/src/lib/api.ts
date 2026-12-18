@@ -577,6 +577,13 @@ export interface BudgetState {
   period_end: string;
   thresholds: number[];
   threshold_reached: number | null;
+  /** Share of the period gone, today included (0..1). */
+  elapsed_share?: number;
+  /** What an even pace would have spent by now. */
+  expected_by_now?: number;
+  /** The period's spend if it goes on like this; null until a quarter has passed. */
+  projected?: number | null;
+  pace?: "over" | "ahead" | "on_pace";
 }
 
 export interface BudgetInput {
