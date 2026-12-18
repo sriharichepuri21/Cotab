@@ -22,7 +22,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import Budget, Receipt, ReceiptLineItem, SplitGroup, SplitMember
-from app.services import analytics_service, tabby_actions
+from app.services import analytics_service, tabby_actions, text_search
 from app.services.categories import CANONICAL_CATEGORIES, _normalize_category
 from app.services.split_service import (
     calculate_even_split,
@@ -242,10 +242,16 @@ def list_receipts(
         Receipt.user_id == user_id,
         Receipt.deleted_at.is_(None),
     )
-    if merchant:
-        q = q.filter(Receipt.merchant.ilike(f"%{merchant.strip()}%"))
     if status:
         q = q.filter(Receipt.status == status.strip().lower())
+    if merchant and merchant.strip():
+        q = text_search.exact_else_close(
+            db,
+            q,
+            lambda fuzzy: (text_search.close_to if fuzzy else text_search.contains)(
+                Receipt.merchant, merchant
+            ),
+        )
     q = q.order_by(Receipt.purchased_at.desc().nullslast(), Receipt.created_at.desc())
     rows = q.limit(limit_int).all()
 
@@ -299,24 +305,21 @@ def find_receipts(
     except (TypeError, ValueError):
         limit_int = 10
 
-    # Search receipt merchant OR any line-item description
-    receipt_q = db.query(Receipt).filter(
-        Receipt.user_id == user_id,
-        Receipt.deleted_at.is_(None),
-        Receipt.merchant.ilike(f"%{term}%"),
-    )
-    item_q = (
-        db.query(Receipt)
-        .join(ReceiptLineItem, ReceiptLineItem.receipt_id == Receipt.id)
-        .filter(
-            Receipt.user_id == user_id,
-            Receipt.deleted_at.is_(None),
-            ReceiptLineItem.description.ilike(f"%{term}%"),
+    # Search receipt merchant OR any line-item description: as typed first,
+    # spelled nearly the same only when that finds nothing.
+    def where(fuzzy: bool):
+        match = text_search.close_to if fuzzy else text_search.contains
+        items = select(ReceiptLineItem.receipt_id).where(
+            ReceiptLineItem.receipt_id == Receipt.id,
+            match(ReceiptLineItem.description, term),
         )
-    )
+        return or_(match(Receipt.merchant, term), items.exists())
 
+    base = db.query(Receipt).filter(
+        Receipt.user_id == user_id, Receipt.deleted_at.is_(None)
+    )
     rows = (
-        receipt_q.union(item_q)
+        text_search.exact_else_close(db, base, where)
         .order_by(Receipt.purchased_at.desc().nullslast(), Receipt.created_at.desc())
         .limit(limit_int)
         .all()
@@ -424,7 +427,28 @@ def line_items_search(
     except (TypeError, ValueError):
         limit_int = 50
 
-    statement = (
+    def statement_for(fuzzy: bool):
+        match = text_search.close_to if fuzzy else text_search.contains
+        return _line_items_statement(
+            user_id,
+            limit_int,
+            match(ReceiptLineItem.description, term),
+            match(ReceiptLineItem.item_name, term),
+        )
+
+    statement = statement_for(False)
+    rows = db.execute(statement).mappings().all()
+    if not rows and text_search.can_fuzz(db):
+        statement = statement_for(True)
+        rows = db.execute(statement).mappings().all()
+    executed_sql = str(statement.compile(dialect=db.get_bind().dialect))
+    if not rows:
+        return _empty(f"No line items contain '{term}'. Try a broader item name.")
+    return _line_items_result(term, rows, executed_sql)
+
+
+def _line_items_statement(user_id: str, limit_int: int, *matches):
+    return (
         select(
             ReceiptLineItem.id.label("line_item_id"),
             ReceiptLineItem.description,
@@ -445,19 +469,14 @@ def line_items_search(
             Receipt.user_id == user_id,
             ReceiptLineItem.deleted_at.is_(None),
             Receipt.deleted_at.is_(None),
-            or_(
-                func.lower(ReceiptLineItem.description).like(f"%{term.lower()}%"),
-                func.lower(ReceiptLineItem.item_name).like(f"%{term.lower()}%"),
-            ),
+            or_(*matches),
         )
         .order_by(Receipt.purchased_at.desc().nullslast(), Receipt.created_at.desc())
         .limit(limit_int)
     )
-    rows = db.execute(statement).mappings().all()
-    executed_sql = str(statement.compile(dialect=db.get_bind().dialect))
-    if not rows:
-        return _empty(f"No line items contain '{term}'. Try a broader item name.")
 
+
+def _line_items_result(term: str, rows, executed_sql: str) -> Dict[str, Any]:
     items = []
     for row in rows:
         item = dict(row)
